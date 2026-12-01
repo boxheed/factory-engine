@@ -1,0 +1,26 @@
+{
+  "name": "AI Software Factory (${localWorkspaceFolderBasename})",
+  "build": {
+    "dockerfile": "../../factory-engine/.devcontainer/Dockerfile",
+    "context": "../../factory-engine/.devcontainer",
+    "target": "runtime",
+    "args": {
+      "NODE_VERSION": "22",
+      "INSTALL_JAVA": "true",
+      "INSTALL_PYTHON": "true"
+    }
+  },
+  "workspaceMount": "source=${localWorkspaceFolderBasename}-workspace,target=/workspace,type=volume",
+  "workspaceFolder": "/workspace",
+  "mounts": [
+    "source=${localWorkspaceFolder},target=/repo,type=bind,readonly",
+    "source=${localWorkspaceFolder}/../factory-engine,target=/opt/factory,type=bind,readonly",
+    "source=${localWorkspaceFolderBasename}-outbox,target=/outbox,type=volume"
+  ],
+  "remoteUser": "vscode",
+  "postCreateCommand": "/opt/factory/bin/setup-workspace.sh /repo /workspace",
+  "containerEnv": {
+    "FACTORY_HOME": "/opt/factory",
+    "FACTORY_OUTBOX_DIR": "/outbox"
+  }
+}

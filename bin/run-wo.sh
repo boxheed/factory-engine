@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "${SCRIPT_DIR}/../lib/common.sh"
+
 if [[ $# -lt 1 ]]; then
   echo "Usage: run-wo.sh <path-to-work-order>"
   echo "Example: run-wo.sh docs/work-orders/WO-001-csv-export.md"
@@ -15,17 +19,11 @@ fi
 
 # Default models per role (run `agy models` to verify exact IDs for your plan).
 # Override per run via environment variables, e.g.:
-#   REVIEW_MODEL="claude-opus-5-5-medium" ./scripts/run-wo.sh docs/work-orders/WO-001-csv-export.md
+#   REVIEW_MODEL="claude-opus-5-5-medium" run-wo.sh docs/work-orders/WO-001-csv-export.md
+#   AGY_FLAGS="--dangerously-skip-permissions" run-wo.sh docs/work-orders/WO-001-csv-export.md
 BUILD_MODEL="${BUILD_MODEL:-gemini-pro-orchestrator-neon}"
 QA_MODEL="${QA_MODEL:-gemini-4-hydrogen-high}"
 REVIEW_MODEL="${REVIEW_MODEL:-claude-sonnet-5-5-medium}"
-WIKI_DIR="${WIKI_DIR:-docs/wiki}"
-FACTORY_HOME="${FACTORY_HOME:-/opt/factory}"
-HOOKS_DIR="${FACTORY_HOOKS_DIR:-${FACTORY_HOME}/githooks}"
-
-# Optional extra flags for headless runs inside a locked-down Devcontainer, e.g.:
-#   AGY_FLAGS="--dangerously-skip-permissions" ./scripts/run-wo.sh ...
-AGY_FLAGS="${AGY_FLAGS:-}"
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 WO_SLUG="$(basename "$WO_FILE" .md | tr '[:upper:]' '[:lower:]')"
@@ -33,30 +31,10 @@ BRANCH_NAME="feat/${WO_SLUG}"
 WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"
 LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
 
-# Portability boundary: swap these two functions to change coding harness
-validate_models() {
-  local available
-  available="$(agy models | awk '{print $1}')"
-  for model in "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"; do
-    if ! grep -qxF "$model" <<< "$available"; then
-      echo "Error: Model '${model}' was not found in 'agy models'." >&2
-      echo "Run 'agy models' to see available IDs." >&2
-      exit 1
-    fi
-  done
-}
-
-run_agent() {
-  local model="$1"
-  local prompt="$2"
-  # shellcheck disable=SC2086
-  agy --model "$model" $AGY_FLAGS -p "$prompt"
-}
-
-validate_models
+factory_validate_models "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"
 
 echo "=== [Setup] Ensuring hooks and isolated worktree: ${WORKTREE_DIR} (${BRANCH_NAME}) ==="
-git config core.hooksPath "$HOOKS_DIR"
+factory_enforce_hooks_path
 mkdir -p "${REPO_ROOT}/.worktrees" "$LOG_DIR"
 if [[ ! -d "$WORKTREE_DIR" ]]; then
   if git show-ref --verify --quiet "refs/heads/${BRANCH_NAME}"; then
@@ -68,6 +46,7 @@ fi
 
 (
   cd "$WORKTREE_DIR"
+  factory_enforce_hooks_path
 
   if [[ ! -f "$WO_FILE" ]]; then
     echo "Error: ${WO_FILE} is not present in ${WORKTREE_DIR}." >&2
@@ -109,26 +88,16 @@ fi
   GIT_AUTHOR_EMAIL="factory-build@local" \
   GIT_COMMITTER_NAME="Factory Build (${BUILD_MODEL})" \
   GIT_COMMITTER_EMAIL="factory-build@local" \
-    run_agent "$BUILD_MODEL" "$BUILD_PROMPT" \
+    factory_run_agent "$BUILD_MODEL" "$BUILD_PROMPT" \
     | tee "${LOG_DIR}/build.log"
   BUILD_ELAPSED="$(( $(date +%s) - T0 ))s"
 
+  factory_assert_hooks_intact
+  factory_assert_ancestor "$PRE_BUILD_SHA" HEAD "/factory-build"
+
   # Guard: /factory-build must not modify protected governance, spec, sensor, or acceptance paths
-  PROTECTED_PATHS=(
-    "AGENTS.md"
-    "docs/work-orders"
-    "docs/adrs"
-    "scripts"
-    "tests/acceptance"
-    ".github"
-    "${WIKI_DIR}"
-    ".githooks"
-    ".agents"
-    ".devcontainer"
-    "metrics"
-  )
-  BUILD_VIOLATIONS_COMMITTED="$(git diff --name-only "${PRE_BUILD_SHA}..HEAD" -- "${PROTECTED_PATHS[@]}")"
-  BUILD_VIOLATIONS_DIRTY="$(git status --porcelain -- "${PROTECTED_PATHS[@]}")"
+  BUILD_VIOLATIONS_COMMITTED="$(git diff --name-only "${PRE_BUILD_SHA}..HEAD" -- "${FACTORY_PROTECTED_PATHS[@]}")"
+  BUILD_VIOLATIONS_DIRTY="$(git status --porcelain -- "${FACTORY_PROTECTED_PATHS[@]}")"
   if [[ -n "$BUILD_VIOLATIONS_COMMITTED" || -n "$BUILD_VIOLATIONS_DIRTY" ]]; then
     echo "BOUNDARY VIOLATION: /factory-build modified protected paths:" >&2
     [[ -n "$BUILD_VIOLATIONS_COMMITTED" ]] && echo "$BUILD_VIOLATIONS_COMMITTED" >&2
@@ -145,9 +114,9 @@ fi
 
   BUILD_SHA="$(git rev-parse HEAD)"
 
-  echo "=== [2/4] SENSOR (Deterministic verify.sh) ==="
+  echo "=== [2/4] SENSOR (Deterministic ${VERIFY_CMD}) ==="
   T0="$(date +%s)"
-  if ./scripts/verify.sh | tee "${LOG_DIR}/verify.log"; then
+  if bash -c "$VERIFY_CMD" | tee "${LOG_DIR}/verify.log"; then
     VERIFY_ELAPSED="$(( $(date +%s) - T0 ))s"
     VERIFY_STATUS="PASS (${VERIFY_ELAPSED})"
   else
@@ -166,9 +135,12 @@ fi
   GIT_AUTHOR_EMAIL="factory-qa@local" \
   GIT_COMMITTER_NAME="Factory QA (${QA_MODEL})" \
   GIT_COMMITTER_EMAIL="factory-qa@local" \
-    run_agent "$QA_MODEL" "$QA_PROMPT" \
+    factory_run_agent "$QA_MODEL" "$QA_PROMPT" \
     | tee "${LOG_DIR}/qa.log"
   QA_ELAPSED="$(( $(date +%s) - T0 ))s"
+
+  factory_assert_hooks_intact
+  factory_assert_ancestor "$BUILD_SHA" HEAD "/factory-qa"
 
   # Guard: /factory-qa may only touch files inside tests/acceptance/
   QA_VIOLATIONS_COMMITTED="$(git diff --name-only "${BUILD_SHA}..HEAD" -- ':!tests/acceptance')"
@@ -180,7 +152,7 @@ fi
     exit 1
   fi
 
-  QA_VERDICT="$(sed 's/[*`\r]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' "${LOG_DIR}/qa.log" | awk -F': *' '/^VERDICT:/ {v=$2} END {print v}')"
+  QA_VERDICT="$(factory_extract_verdict "${LOG_DIR}/qa.log")"
   if [[ "$QA_VERDICT" != "PASS" ]]; then
     git checkout -- tests/acceptance 2>/dev/null || true
     git clean -fd -- tests/acceptance >/dev/null 2>&1 || true
@@ -199,10 +171,13 @@ fi
   PRE_REVIEW_SHA="$(git rev-parse HEAD)"
   T0="$(date +%s)"
   FACTORY_ROLE=review \
-    run_agent "$REVIEW_MODEL" \
+    factory_run_agent "$REVIEW_MODEL" \
       "Consult ${WIKI_DIR}/index.md to check for architectural drift, then follow ${FACTORY_HOME}/skills/factory-review/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: APPROVE', 'VERDICT: REQUEST CHANGES', or 'VERDICT: BLOCK'." \
     | tee "${LOG_DIR}/review.log"
   REVIEW_ELAPSED="$(( $(date +%s) - T0 ))s"
+
+  factory_assert_hooks_intact
+  factory_assert_ancestor "$PRE_REVIEW_SHA" HEAD "/factory-review"
 
   REVIEW_VIOLATIONS_COMMITTED="$(git diff --name-only "${PRE_REVIEW_SHA}..HEAD")"
   REVIEW_VIOLATIONS_DIRTY="$(git status --porcelain)"
@@ -213,7 +188,7 @@ fi
     exit 1
   fi
 
-  REVIEW_VERDICT="$(sed 's/[*`\r]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' "${LOG_DIR}/review.log" | awk -F': *' '/^VERDICT:/ {v=$2} END {print v}')"
+  REVIEW_VERDICT="$(factory_extract_verdict "${LOG_DIR}/review.log")"
   if [[ "$REVIEW_VERDICT" != "APPROVE" ]]; then
     echo "Review did not approve (got: '${REVIEW_VERDICT:-NONE}'). Inspect ${LOG_DIR}/review.log." >&2
     exit 1

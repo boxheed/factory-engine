@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "path": "/opt/factory/skills"
+    },
+    {
+      "path": "/opt/external-skills/obsidian-wiki/skills",
+      "include_only": [
+        "llm-wiki",
+        "wiki-ingest",
+        "wiki-lint",
+        "wiki-dedup",
+        "cross-linker",
+        "wiki-query",
+        "wiki-status",
+        "wiki-setup",
+        "wiki-update",
+        "wiki-synthesize",
+        "code-understand",
+        "impl-validator"
+      ]
+    }
+  ]
+}

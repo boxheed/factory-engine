@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "${HOOK_DIR}/../lib/common.sh"
+
 FACTORY_ROLE="${FACTORY_ROLE:-}"
-WIKI_DIR="${WIKI_DIR:-docs/wiki}"
-WIKI_DIR="${WIKI_DIR%/}"
 
 # Human commits (unset or empty FACTORY_ROLE) are unrestricted.
 if [[ -z "$FACTORY_ROLE" ]]; then
@@ -27,11 +29,9 @@ while IFS= read -r path; do
   [[ -z "$path" ]] && continue
   case "$FACTORY_ROLE" in
     build)
-      case "$path" in
-        AGENTS.md|docs/work-orders/*|docs/adrs/*|scripts/*|tests/acceptance/*|.github/*|"${WIKI_DIR}"/*|.githooks/*|.agents/*|.devcontainer/*|metrics/*)
-          VIOLATIONS+=("$path")
-          ;;
-      esac
+      if factory_is_protected_build_path "$path"; then
+        VIOLATIONS+=("$path")
+      fi
       ;;
     qa)
       case "$path" in

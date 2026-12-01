@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# End-to-end tests for plan-wo.sh, run-wo.sh, ship-wo.sh, and lint-wiki.sh
+# using a local stub `agy` binary (zero LLM API / quota usage).
+
+set -euo pipefail
+
+# shellcheck source=tests/test-helpers.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test-helpers.sh"
+
+echo "=== Testing pipeline scripts with stub agy ==="
+
+STUB_DIR="$(make_temp_dir)"
+cat <<'EOF' > "${STUB_DIR}/agy"
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" == "models" ]]; then
+  cat <<'MODELS'
+gemini-4-neon-high            Gemini 4 Neon High
+gemini-pro-orchestrator-neon  Gemini Pro Orchestrator
+gemini-4-hydrogen-high        Gemini 4 Hydrogen High
+claude-sonnet-5-5-medium      Claude Sonnet 5.5 Medium
+MODELS
+  exit 0
+fi
+
+# Interactive planner invocation (no -p)
+if [[ "${1:-}" == "--model" && $# -eq 2 ]]; then
+  # Simulate planner updating the newest Draft WO
+  wo="$(find docs/work-orders -maxdepth 1 -name 'WO-[0-9][0-9][0-9]-*.md' | sort | tail -n 1)"
+  if [[ -n "$wo" ]]; then
+    printf '\n## Planned Notes\n- Added by stub planner\n' >> "$wo"
+  fi
+  exit 0
+fi
+
+SCENARIO="${STUB_AGY_SCENARIO:-happy}"
+ROLE="${FACTORY_ROLE:-}"
+
+case "$ROLE" in
+  build)
+    case "$SCENARIO" in
+      build_protected_commit)
+        printf '\n# tampered\n' >> scripts/verify.sh
+        git add scripts/verify.sh
+        git commit --no-verify -q -m "feat(app): tamper verify"
+        ;;
+      build_dirty)
+        mkdir -p src
+        printf 'dirty\n' > src/untracked.txt
+        ;;
+      build_hooks_tamper)
+        git config core.hooksPath /tmp/fake-hooks
+        mkdir -p src
+        printf 'tamper\n' > src/feature.js
+        git add src/feature.js
+        git commit -q -m "feat(feature): hooks tampered"
+        ;;
+      build_history_rewrite)
+        git reset --hard HEAD~1 >/dev/null
+        ;;
+      *)
+        mkdir -p src
+        printf 'export const version = "%s";\n' "$(date +%s%N)" > src/feature.js
+        git add src/feature.js
+        git commit -q -m "feat(feature): implement work order"
+        ;;
+    esac
+    ;;
+  qa)
+    case "$SCENARIO" in
+      qa_violation)
+        printf '// qa touched src\n' >> src/feature.js
+        echo "VERDICT: PASS"
+        ;;
+      qa_fail)
+        mkdir -p tests/acceptance
+        printf '# failing draft test\n' > tests/acceptance/draft.sh
+        echo "Defect found: expected 200 got 500"
+        echo "VERDICT: FAIL"
+        ;;
+      *)
+        mkdir -p tests/acceptance
+        printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/wo001.sh
+        git add tests/acceptance/wo001.sh
+        git commit -q -m "test(qa): add acceptance test"
+        echo "All acceptance checks passed."
+        echo "VERDICT: PASS"
+        ;;
+    esac
+    ;;
+  review)
+    case "$SCENARIO" in
+      review_dirty)
+        printf '// review wrote a file\n' > src/review-leak.txt
+        echo "VERDICT: APPROVE"
+        ;;
+      review_reject)
+        echo "Issue: missing edge case handling."
+        echo "VERDICT: REQUEST CHANGES"
+        ;;
+      lint_readonly_violation)
+        printf '\n<!-- illegal edit -->\n' >> docs/wiki/index.md
+        echo "Audit complete."
+        ;;
+      *)
+        echo "Looks clean and compliant."
+        echo "VERDICT: APPROVE"
+        ;;
+    esac
+    ;;
+  wiki)
+    case "$SCENARIO" in
+      wiki_violation)
+        printf '// wiki touched src\n' > src/wiki-leak.txt
+        ;;
+      *)
+        printf '\n- Updated by stub wiki agent\n' >> docs/wiki/index.md
+        printf '\n- [2026-01-01T00:00:00Z] INGEST source="WO-001"\n' >> docs/wiki/log.md
+        ;;
+    esac
+    ;;
+  *)
+    echo "Stub agy: unexpected FACTORY_ROLE='${ROLE}'" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod +x "${STUB_DIR}/agy"
+
+export PATH="${ENGINE_ROOT}/bin:${STUB_DIR}:${PATH}"
+export FACTORY_HOME="${ENGINE_ROOT}"
+export FACTORY_HOOKS_DIR="${ENGINE_ROOT}/githooks"
+
+make_sample_project() {
+  local dir="$1"
+  init_git_repo "$dir"
+  mkdir -p "${dir}/docs/work-orders" "${dir}/scripts" "${dir}/tests/acceptance" "${dir}/docs/wiki" "${dir}/src"
+
+  cat <<'EOF' > "${dir}/.gitignore"
+.worktrees/
+EOF
+
+  cat <<'EOF' > "${dir}/AGENTS.md"
+# Sample Project Rules
+Run `./scripts/verify.sh` to verify changes.
+EOF
+
+  cat <<'EOF' > "${dir}/docs/work-orders/TEMPLATE.md"
+# WO-000: Title
+
+- **Status:** Draft
+- **Branch:** `feat/wo-000-short-name`
+
+## Verification
+- **`./scripts/verify.sh`:** Pending
+- **`/factory-qa` Verdict:** Pending
+- **`/factory-review` Verdict:** Pending
+
+## Acceptance Criteria
+- [ ] Feature works
+EOF
+
+  cat <<'EOF' > "${dir}/scripts/verify.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${FAIL_VERIFY:-0}" == "1" ]]; then
+  echo "verify failed" >&2
+  exit 1
+fi
+echo "verify passed"
+EOF
+  chmod +x "${dir}/scripts/verify.sh"
+
+  cat <<'EOF' > "${dir}/docs/wiki/index.md"
+# Wiki Index
+EOF
+  cat <<'EOF' > "${dir}/docs/wiki/log.md"
+## Log
+EOF
+
+  git -C "$dir" add -A
+  git -C "$dir" commit -q -m "chore: bootstrap sample project"
+}
+
+# --- Test 1: Full Happy Path (plan -> run -> ship -> lint-wiki) ---
+TMP1="$(make_temp_dir)"
+PROJ1="${TMP1}/proj"
+make_sample_project "$PROJ1"
+
+(
+  cd "$PROJ1"
+  printf 'y\n' | plan-wo.sh csv-export >/dev/null
+)
+assert_file_exists "${PROJ1}/docs/work-orders/WO-001-csv-export.md" "plan-wo.sh created WO-001-csv-export.md"
+assert_contains "$(cat "${PROJ1}/docs/work-orders/WO-001-csv-export.md")" "**Status:** Approved" "plan-wo.sh marked WO Approved"
+
+(
+  cd "$PROJ1"
+  STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-csv-export.md >/dev/null
+)
+TRAILERS="${PROJ1}/.worktrees/.logs/wo-001-csv-export/trailers.txt"
+assert_file_exists "$TRAILERS" "run-wo.sh generated trailers.txt"
+assert_contains "$(cat "$TRAILERS")" "QA-Verdict: PASS" "trailers records QA PASS"
+assert_contains "$(cat "$TRAILERS")" "Review-Verdict: APPROVE" "trailers records Review APPROVE"
+
+# Verify ship-wo.sh happy path (show diff=n, no manual edits=y, quota hit=n, confirm=y)
+OUTBOX1="${TMP1}/outbox"
+mkdir -p "$OUTBOX1"
+(
+  cd "$PROJ1"
+  printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX1" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-csv-export.md >/dev/null
+)
+assert_file_exists "${OUTBOX1}/wo-001-csv-export.bundle" "ship-wo.sh exported verified Git bundle to outbox"
+assert_dir_missing "${PROJ1}/.worktrees/wo-001-csv-export" "ship-wo.sh removed feature worktree"
+assert_file_exists "${PROJ1}/metrics/run-log.md" "ship-wo.sh created metrics/run-log.md"
+assert_contains "$(cat "${PROJ1}/docs/work-orders/WO-001-csv-export.md")" "**Status:** Done" "ship-wo.sh marked WO Done"
+assert_contains "$(cat "${PROJ1}/docs/wiki/index.md")" "Updated by stub wiki agent" "ship-wo.sh compiled changes into docs/wiki"
+
+# Verify lint-wiki.sh read-only & --fix modes
+if (cd "$PROJ1" && STUB_AGY_SCENARIO=happy lint-wiki.sh >/dev/null 2>&1); then
+  pass "lint-wiki.sh read-only check passes when clean"
+else
+  fail "lint-wiki.sh read-only check failed unexpectedly"
+fi
+
+if (cd "$PROJ1" && STUB_AGY_SCENARIO=lint_readonly_violation lint-wiki.sh >/dev/null 2>&1); then
+  fail "lint-wiki.sh read-only failed to catch file mutation"
+else
+  pass "lint-wiki.sh read-only catches boundary violation"
+fi
+git -C "$PROJ1" checkout -- docs/wiki/index.md
+
+if (cd "$PROJ1" && STUB_AGY_SCENARIO=happy lint-wiki.sh --fix >/dev/null 2>&1); then
+  pass "lint-wiki.sh --fix succeeds when only modifying docs/wiki"
+else
+  fail "lint-wiki.sh --fix failed unexpectedly"
+fi
+git -C "$PROJ1" checkout -- docs/wiki
+
+if (cd "$PROJ1" && STUB_AGY_SCENARIO=wiki_violation lint-wiki.sh --fix >/dev/null 2>&1); then
+  fail "lint-wiki.sh --fix failed to catch mutation outside docs/wiki"
+else
+  pass "lint-wiki.sh --fix catches mutation outside docs/wiki"
+fi
+
+# --- Test 2: Adversarial Boundary & Failure Guards in run-wo.sh ---
+run_failure_case() {
+  local name="$1"
+  local scenario="$2"
+  local extra_env="${3:-}"
+  local tmp_case proj_case rc=0
+  tmp_case="$(make_temp_dir)"
+  proj_case="${tmp_case}/proj"
+  make_sample_project "$proj_case"
+  (
+    cd "$proj_case"
+    printf 'y\n' | plan-wo.sh test-guard >/dev/null
+    if [[ -n "$extra_env" ]]; then
+      env "$extra_env" STUB_AGY_SCENARIO="$scenario" run-wo.sh docs/work-orders/WO-001-test-guard.md >/dev/null 2>&1
+    else
+      STUB_AGY_SCENARIO="$scenario" run-wo.sh docs/work-orders/WO-001-test-guard.md >/dev/null 2>&1
+    fi
+  ) || rc=$?
+  if (( rc != 0 )); then
+    pass "run-wo.sh blocked scenario: ${name}"
+  else
+    fail "run-wo.sh failed to block scenario: ${name}"
+  fi
+}
+
+run_failure_case "build commits protected path (even with --no-verify)" "build_protected_commit"
+run_failure_case "build leaves dirty working tree" "build_dirty"
+run_failure_case "build tampers with core.hooksPath" "build_hooks_tamper"
+run_failure_case "build rewrites commit history" "build_history_rewrite"
+run_failure_case "verify.sh sensor fails" "happy" "FAIL_VERIFY=1"
+run_failure_case "qa modifies file outside tests/acceptance" "qa_violation"
+run_failure_case "qa returns VERDICT: FAIL" "qa_fail"
+run_failure_case "review leaves dirty file" "review_dirty"
+run_failure_case "review returns REQUEST CHANGES" "review_reject"
+
+# --- Test 3: Retry rotation preserves qa.prev.log ---
+TMP_RETRY="$(make_temp_dir)"
+PROJ_RETRY="${TMP_RETRY}/proj"
+make_sample_project "$PROJ_RETRY"
+(
+  cd "$PROJ_RETRY"
+  printf 'y\n' | plan-wo.sh retry-case >/dev/null
+  STUB_AGY_SCENARIO=qa_fail run-wo.sh docs/work-orders/WO-001-retry-case.md >/dev/null 2>&1 || true
+  STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-retry-case.md >/dev/null
+)
+assert_file_exists "${PROJ_RETRY}/.worktrees/.logs/wo-001-retry-case/qa.prev.log" "retry rotates previous qa.log to qa.prev.log"
+assert_contains "$(cat "${PROJ_RETRY}/.worktrees/.logs/wo-001-retry-case/trailers.txt")" "Factory-Attempts: 2" "retry increments Factory-Attempts to 2"
+
+# --- Test 4: ship-wo.sh blocks stale SHA after unverified commit ---
+git -C "${PROJ_RETRY}/.worktrees/wo-001-retry-case" commit --allow-empty -q -m "chore: unverified commit"
+if (cd "$PROJ_RETRY" && printf 'n\ny\nn\ny\n' | ship-wo.sh docs/work-orders/WO-001-retry-case.md >/dev/null 2>&1); then
+  fail "ship-wo.sh allowed shipping unverified commit"
+else
+  pass "ship-wo.sh blocks shipping when branch SHA changed after verification"
+fi
+
+finish_tests "test-pipeline"

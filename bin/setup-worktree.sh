@@ -76,7 +76,7 @@ fi
 # Ensure the host repository has no in-progress Git operations (merge, rebase,
 # cherry-pick, revert, or bisect) before detaching HEAD.
 for git_state_file in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
-    state_path="$(git -C "$HOST_REPO_DIR" rev-parse --git-path "$git_state_file")"
+    state_path="$(git -C "$HOST_REPO_DIR" rev-parse --path-format=absolute --git-path "$git_state_file")"
     if [ -e "$state_path" ]; then
         fail "Host repository '$HOST_REPO_DIR' has an in-progress operation ($git_state_file). Finish or abort it on the host first."
     fi

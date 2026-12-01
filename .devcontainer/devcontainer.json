@@ -1,0 +1,20 @@
+{
+  "name": "Factory Engine (Dev)",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".",
+    "target": "engine-dev"
+  },
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/factory-engine,type=bind,consistency=cached",
+  "workspaceFolder": "/workspaces/factory-engine",
+  "remoteUser": "vscode",
+  "postCreateCommand": "git config --global --add safe.directory /workspaces/factory-engine",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "timonwong.shellcheck",
+        "EditorConfig.EditorConfig"
+      ]
+    }
+  }
+}

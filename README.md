@@ -1,52 +1,83 @@
 # Solo AI Software Factory Engine (Ring 0)
 
-This directory holds the Ring-0 containment and orchestration engine for the Solo AI Software Factory. It is designed to live in a **sibling directory** next to each project repository on the host machine so that agents running inside `/workspace` cannot modify the `Dockerfile`, Git hooks, orchestration scripts, or skill definitions.
+`factory-engine` is a reusable, Linux Devcontainer-based **Ring-0 containment and orchestration engine**. It lives in a **sibling directory** next to each target project on the host so that AI agents running inside `/workspace` cannot tamper with the container image, Git hooks, orchestration scripts, skill definitions, or your host repository.
 
-## Expected Host Directory Layout
+## Host Directory Layout
 
 ```text
-parent-folder/
-├── factory-engine/              # This folder (mounted read-only at /opt/factory)
+dev/
+├── factory-engine/              # Mounted READ-ONLY at /opt/factory
 │   ├── .devcontainer/
-│   │   ├── Dockerfile           # Shared container image built by project devcontainer.json
-│   │   └── install_packages
+│   │   ├── Dockerfile           # Multi-stage image: `runtime` (projects) & `engine-dev` (this repo)
+│   │   ├── devcontainer.json    # Self-hosting Linux devcontainer for developing factory-engine
+│   │   ├── install_packages
+│   │   └── skills.json          # Root-owned skill registry (/opt/factory/skills + pinned obsidian-wiki)
 │   ├── bin/                     # On PATH inside container (/opt/factory/bin)
-│   │   ├── setup-worktree.sh
+│   │   ├── setup-workspace.sh   # Primary bootstrap: clones read-only /repo into /workspace
+│   │   ├── setup-worktree.sh    # Legacy fallback: worktree mode when /repo is mounted read-write
 │   │   ├── plan-wo.sh
 │   │   ├── run-wo.sh
 │   │   ├── ship-wo.sh
 │   │   └── lint-wiki.sh
+│   ├── lib/
+│   │   └── common.sh            # Shared config, harness boundary, protected paths & integrity guards
 │   ├── githooks/                # System-wide core.hooksPath (/opt/factory/githooks)
 │   │   ├── pre-commit
 │   │   ├── post-commit
 │   │   └── post-merge
-│   └── skills/                  # Mounted read-only at /opt/factory/skills
-└── ai-software-factory/         # Project repository (open THIS folder in VS Code)
+│   ├── skills/                  # First-party Ring-0 skills (factory-plan, build, qa, review)
+│   ├── templates/
+│   │   └── devcontainer.json    # Canonical consumer template for sibling projects
+│   └── tests/                   # Pure-Bash lint, unit, stub-pipeline & Docker smoke tests
+└── <your-project>/              # Open THIS folder in VS Code
     └── .devcontainer/
-        └── devcontainer.json    # Static read-only-locked pointer to ../factory-engine
+        └── devcontainer.json    # Copied from ../factory-engine/templates/devcontainer.json
 ```
 
-## How to Launch
+## Isolation Model
 
-Open **your project repository** (for example `ai-software-factory`) in VS Code—not `factory-engine`—and run **Dev Containers: Rebuild and Reopen in Container**.
+1. **Read-Only Host Repository (`/repo:ro`):** Consumer containers mount the host project strictly `readonly` at `/repo` and clone it into a fast Linux Docker named volume at `/workspace` via `setup-workspace.sh`. Agents physically cannot mutate your host checkout, host `.git/config`, host `.git/hooks`, or `.devcontainer`.
+2. **Read-Only Ring-0 Engine (`/opt/factory:ro`):** `factory-engine` is mounted `readonly` at `/opt/factory`, and `~/.gemini/config/skills.json` + `/opt/external-skills/` are root-owned and read-only to the non-root `vscode` user (with no `sudo`).
+3. **Role-Scoped Pipeline & Post-Stage Guards:** `run-wo.sh` runs each stage (`build`, `qa`, `review`) in a fresh context with distinct `FACTORY_ROLE` identities. `githooks/pre-commit` enforces role path boundaries immediately, while the outer orchestrator shell independently verifies `core.hooksPath` integrity, commit ancestry (no history rewrites), and `git diff`/`git status` bounds after every agent call.
+4. **Human-Gated Shipping (`/outbox`):** `ship-wo.sh` merges verified Work Orders onto local `main` in `/workspace`, compiles updates to `docs/wiki`, and exports a self-contained Git bundle to `/outbox/<wo-slug>.bundle` so you can pull verified commits into your host repository deliberately (`git pull <bundle> main`).
 
-Each project repository's `.devcontainer/devcontainer.json` builds `../../factory-engine/.devcontainer/Dockerfile`, names the Linux Docker worktree volume `${localWorkspaceFolderBasename}-worktree`, overlays a `readonly` bind mount onto `/repo/.devcontainer`, and mounts `../factory-engine` `readonly` at `/opt/factory`.
+## Onboarding a Sibling Project
 
-## Managing Runtimes and Libraries
+1. Ensure the project conforms to the factory contract:
+   - `AGENTS.md` (project rules & run instructions)
+   - `docs/work-orders/TEMPLATE.md`
+   - `scripts/verify.sh` (deterministic verification sensor; overridable via `VERIFY_CMD`)
+   - `tests/acceptance/` (black-box QA tests)
+   - `docs/wiki/` (optional project knowledge base; overridable via `WIKI_DIR`)
+2. Copy [templates/devcontainer.json](templates/devcontainer.json) into `<your-project>/.devcontainer/devcontainer.json`.
+3. Optionally adjust build `args` in `<your-project>/.devcontainer/devcontainer.json`:
+   - `NODE_VERSION` (default `"22"`)
+   - `INSTALL_JAVA` (`"true"` / `"false"`)
+   - `INSTALL_PYTHON` (`"true"` / `"false"`)
+   - `OBSIDIAN_WIKI_REF` (pinned commit SHA of `https://github.com/Ar9av/obsidian-wiki.git`)
+4. Open `<your-project>` in VS Code and run **Dev Containers: Rebuild and Reopen in Container**.
 
-- Maintain common system packages and language runtimes in `.devcontainer/Dockerfile` here so they are shared across all projects.
-- For per-project version differences, expose Docker `ARG` parameters in `.devcontainer/Dockerfile` and pass values from the project's `.devcontainer/devcontainer.json` under `"build": { "args": { ... } }`.
+## Developing and Testing `factory-engine`
 
-## Completing the Extraction on Your Windows Host
+`factory-engine` includes its own self-hosting Linux devcontainer (`.devcontainer/devcontainer.json`, targeting the `engine-dev` stage with `shellcheck`).
 
-If this folder was staged inside `ai-software-factory/factory-engine`, move it to the sibling directory on your host:
-
-1. Close the container / VS Code window if it is attached to the old configuration.
-2. In PowerShell inside `ai-software-factory`:
-   ```powershell
-   Move-Item .\factory-engine ..\factory-engine
-   git rm -r factory-engine
-   git commit -m "chore: finish extracting factory-engine to sibling directory"
+1. Open `factory-engine` in VS Code and run **Dev Containers: Reopen in Container**.
+2. Run the fast zero-token local lint & test suite (covers `shellcheck`, LF checks, `SKILL.md` frontmatter, `githooks`, `setup-workspace.sh`, `setup-worktree.sh`, and stub-`agy` end-to-end pipeline scenarios):
+   ```bash
+   ./tests/run-all.sh
    ```
-   *(If you want `..\factory-engine` tracked in its own Git repository, run `git init` inside `..\factory-engine`.)*
-3. Open `ai-software-factory` in VS Code and run **Dev Containers: Rebuild and Reopen in Container**.
+3. Run the full Docker image & isolation smoke test from a Linux/WSL terminal with Docker access:
+   ```bash
+   ./tests/test-container.sh
+   ```
+
+## Environment Variable Overrides
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `PLAN_MODEL` / `BUILD_MODEL` / `QA_MODEL` / `REVIEW_MODEL` / `WIKI_MODEL` | See `bin/*.sh` | Override model IDs validated against `agy models`. |
+| `AGY_BIN` / `AGY_FLAGS` | `agy` / `""` | Swap coding harness binary or pass extra CLI flags. |
+| `DEFAULT_BRANCH` | `main` | Default target branch for `setup-workspace.sh` and `ship-wo.sh`. |
+| `VERIFY_CMD` | `./scripts/verify.sh` | Deterministic sensor command executed by `run-wo.sh`. |
+| `WIKI_DIR` | `docs/wiki` | Path to the project knowledge base vault. |
+| `FACTORY_OUTBOX_DIR` | `/outbox` | Directory where `ship-wo.sh` writes verified Git bundles. |

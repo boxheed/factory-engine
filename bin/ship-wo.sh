@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "${SCRIPT_DIR}/../lib/common.sh"
+
 if [[ $# -lt 1 ]]; then
   echo "Usage: ship-wo.sh <path-to-work-order>"
   echo "Example: ship-wo.sh docs/work-orders/WO-001-csv-export.md"
@@ -8,11 +12,7 @@ if [[ $# -lt 1 ]]; then
 fi
 
 WO_FILE="$1"
-WIKI_DIR="${WIKI_DIR:-docs/wiki}"
 WIKI_MODEL="${WIKI_MODEL:-gemini-4-hydrogen-high}"
-FACTORY_HOME="${FACTORY_HOME:-/opt/factory}"
-HOOKS_DIR="${FACTORY_HOOKS_DIR:-${FACTORY_HOME}/githooks}"
-AGY_FLAGS="${AGY_FLAGS:-}"
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 WO_SLUG="$(basename "$WO_FILE" .md | tr '[:upper:]' '[:lower:]')"
@@ -23,35 +23,17 @@ LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
 TRAILERS_FILE="${LOG_DIR}/trailers.txt"
 RUN_LOG="metrics/run-log.md"
 
-# Portability boundary: swap these two functions to change coding harness
-validate_model() {
-  local available
-  available="$(agy models | awk '{print $1}')"
-  if ! grep -qxF "$WIKI_MODEL" <<< "$available"; then
-    echo "Error: Model '${WIKI_MODEL}' was not found in 'agy models'." >&2
-    echo "Run 'agy models' to see available IDs." >&2
-    exit 1
-  fi
-}
-
-run_wiki_agent() {
-  local prompt="$1"
-  # shellcheck disable=SC2086
-  agy --model "$WIKI_MODEL" $AGY_FLAGS -p "$prompt"
-}
-
-# Ensure role-aware Git hooks are active
-git config core.hooksPath "$HOOKS_DIR"
+factory_enforce_hooks_path
 
 # Pre-flight checks
 CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-if [[ "$CURRENT_BRANCH" != "main" ]]; then
-  echo "Error: Run ship-wo.sh from 'main' (currently on '${CURRENT_BRANCH}')." >&2
+if [[ "$CURRENT_BRANCH" != "$DEFAULT_BRANCH" ]]; then
+  echo "Error: Run ship-wo.sh from '${DEFAULT_BRANCH}' (currently on '${CURRENT_BRANCH}')." >&2
   exit 1
 fi
 
 if [[ -n "$(git status --porcelain)" ]]; then
-  echo "Error: Working tree on 'main' has uncommitted changes. Commit or stash them first." >&2
+  echo "Error: Working tree on '${DEFAULT_BRANCH}' has uncommitted changes. Commit or stash them first." >&2
   exit 1
 fi
 
@@ -82,11 +64,11 @@ if [[ "$BRANCH_SHA" != "$VERIFIED_SHA" ]]; then
 fi
 
 if [[ -d "$WIKI_DIR" ]]; then
-  validate_model
+  factory_validate_models "$WIKI_MODEL"
 fi
 
-echo "=== Diff Summary (main...${BRANCH_NAME}) ==="
-git diff --stat "main...${BRANCH_NAME}"
+echo "=== Diff Summary (${DEFAULT_BRANCH}...${BRANCH_NAME}) ==="
+git diff --stat "${DEFAULT_BRANCH}...${BRANCH_NAME}"
 
 echo ""
 echo "=== Factory Provenance ==="
@@ -95,7 +77,7 @@ cat "$TRAILERS_FILE"
 echo ""
 read -r -p "View full diff before deciding? [y/N] " SHOW_DIFF
 if [[ "$SHOW_DIFF" =~ ^[Yy]$ ]]; then
-  git diff "main...${BRANCH_NAME}"
+  git diff "${DEFAULT_BRANCH}...${BRANCH_NAME}"
 fi
 
 echo ""
@@ -115,7 +97,7 @@ else
 fi
 
 echo ""
-read -r -p "Merge ${BRANCH_NAME} into local main, compile to wiki, and clean up? [y/N] " CONFIRM
+read -r -p "Merge ${BRANCH_NAME} into local ${DEFAULT_BRANCH}, compile to wiki, and clean up? [y/N] " CONFIRM
 if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
   echo "Aborted. Worktree left intact at ${WORKTREE_DIR}."
   exit 0
@@ -138,9 +120,12 @@ if [[ -d "$WIKI_DIR" ]]; then
   GIT_AUTHOR_EMAIL="factory-wiki@local" \
   GIT_COMMITTER_NAME="Factory Wiki (${WIKI_MODEL})" \
   GIT_COMMITTER_EMAIL="factory-wiki@local" \
-    run_wiki_agent \
+    factory_run_agent "$WIKI_MODEL" \
       "Using obsidian-wiki skills against vault ${WIKI_DIR}, ingest ${WO_FILE} and the merged diff from 'git show --stat HEAD' / 'git diff HEAD~1..HEAD'. Treat ${WIKI_DIR} as the resolved OBSIDIAN_VAULT_PATH directly (do not require .env or the obsidian-wiki CLI binary; edit Markdown files directly). Update affected module/concept pages, refresh index.md, and append a semantic entry to log.md. Do not ask follow-up questions."
   WIKI_ELAPSED="$(( $(date +%s) - T0 ))s"
+
+  factory_assert_hooks_intact
+  factory_assert_ancestor "$MERGE_SHA" HEAD "wiki compile"
 
   if [[ "$WIKI_DIR" != /* ]]; then
     WIKI_VIOLATIONS_COMMITTED="$(git diff --name-only "${MERGE_SHA}..HEAD" -- ":!${WIKI_DIR}")"
@@ -211,10 +196,24 @@ git worktree remove "$WORKTREE_DIR"
 git branch -d "$BRANCH_NAME"
 rm -rf "$LOG_DIR"
 
-if [[ -d /repo/.git ]] && [[ -z "$(git -C /repo status --porcelain 2>/dev/null)" ]]; then
-  git -C /repo checkout --detach main >/dev/null 2>&1 || true
+# Export a self-contained Git bundle for human pull when running with read-only /repo
+BUNDLE_PATH=""
+if [[ -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" ]]; then
+  BUNDLE_PATH="${FACTORY_OUTBOX_DIR}/${WO_SLUG}.bundle"
+  git bundle create "$BUNDLE_PATH" "$DEFAULT_BRANCH" >/dev/null
+  echo "=== Exported verified bundle: ${BUNDLE_PATH} ==="
 fi
 
-echo "=== Shipped ${WO_ID} locally to main ==="
-echo "When ready to publish: git push origin main"
+# Legacy read-write /repo sync (safe no-op in read-only /repo mode)
+if [[ -d /repo/.git && -w /repo/.git ]] && [[ -z "$(git -C /repo status --porcelain 2>/dev/null)" ]]; then
+  git -C /repo checkout --detach "$DEFAULT_BRANCH" >/dev/null 2>&1 || true
+fi
+
+echo "=== Shipped ${WO_ID} locally to ${DEFAULT_BRANCH} ==="
+if [[ -n "$BUNDLE_PATH" ]]; then
+  echo "To pull into your host repository from the bundle:"
+  echo "  git pull ${BUNDLE_PATH} ${DEFAULT_BRANCH}"
+else
+  echo "When ready to publish: git push origin ${DEFAULT_BRANCH}"
+fi
 echo "To unpick locally before pushing: git branch ${BRANCH_NAME} ${VERIFIED_SHA} && git reset --hard ${PRE_SHIP_SHA}"

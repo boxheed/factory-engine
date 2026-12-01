@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Keep the host bind-mount (/repo) detached HEAD synced with /workspace main
-if [[ "$(pwd)" == "/workspace" ]] && [[ -d /repo/.git ]]; then
+# Legacy sync: if /repo is a writable worktree host, keep its detached HEAD synced with /workspace main.
+# In read-only /repo clone mode (recommended), this hook is a safe no-op.
+if [[ "$(pwd)" == "/workspace" ]] && [[ -d /repo/.git ]] && [[ -w /repo/.git ]]; then
   current_branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
   if [[ "$current_branch" == "main" ]] && [[ -z "$(git -C /repo status --porcelain 2>/dev/null)" ]]; then
     git -C /repo checkout --detach main >/dev/null 2>&1 || true
