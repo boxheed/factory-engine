@@ -15,6 +15,11 @@ FACTORY_OUTBOX_DIR="${FACTORY_OUTBOX_DIR:-/outbox}"
 AGY_BIN="${AGY_BIN:-agy}"
 AGY_FLAGS="${AGY_FLAGS:-}"
 
+# Wall-clock limit for each non-interactive agent stage (GNU timeout duration,
+# e.g. "45m", "2h"). Set to 0 or empty to disable.
+FACTORY_STAGE_TIMEOUT="${FACTORY_STAGE_TIMEOUT-60m}"
+FACTORY_STAGE_KILL_GRACE="${FACTORY_STAGE_KILL_GRACE:-30s}"
+
 # Single source of truth for paths protected from FACTORY_ROLE=build.
 # Both githooks/pre-commit and bin/run-wo.sh consume this list.
 FACTORY_PROTECTED_PATHS=(
@@ -95,7 +100,25 @@ factory_run_agent() {
   if [[ -n "$AGY_FLAGS" ]]; then
     read -r -a extra_flags <<< "$AGY_FLAGS"
   fi
-  "$AGY_BIN" --model "$model" "${extra_flags[@]}" -p "$prompt"
+  local -a cmd=("$AGY_BIN" --model "$model" "${extra_flags[@]}" -p "$prompt")
+
+  if [[ -z "$FACTORY_STAGE_TIMEOUT" || "$FACTORY_STAGE_TIMEOUT" == "0" ]]; then
+    "${cmd[@]}"
+    return
+  fi
+  if ! command -v timeout >/dev/null 2>&1; then
+    echo "WARNING: 'timeout' not found; running agent without FACTORY_STAGE_TIMEOUT=${FACTORY_STAGE_TIMEOUT}." >&2
+    "${cmd[@]}"
+    return
+  fi
+
+  # Kill the whole agent process group on timeout, escalating to SIGKILL after a grace period.
+  local rc=0
+  timeout --kill-after="$FACTORY_STAGE_KILL_GRACE" "$FACTORY_STAGE_TIMEOUT" "${cmd[@]}" || rc=$?
+  if (( rc == 124 || rc == 137 )); then
+    echo "TIMEOUT: agent '${model}' (FACTORY_ROLE=${FACTORY_ROLE:-none}) exceeded FACTORY_STAGE_TIMEOUT=${FACTORY_STAGE_TIMEOUT}." >&2
+  fi
+  return "$rc"
 }
 
 factory_extract_verdict() {

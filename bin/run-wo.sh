@@ -30,12 +30,19 @@ WO_SLUG="$(basename "$WO_FILE" .md | tr '[:upper:]' '[:lower:]')"
 BRANCH_NAME="feat/${WO_SLUG}"
 WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"
 LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
+TRAILERS_FILE="${LOG_DIR}/trailers.txt"
 
 factory_validate_models "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"
 
 echo "=== [Setup] Ensuring hooks and isolated worktree: ${WORKTREE_DIR} (${BRANCH_NAME}) ==="
 factory_enforce_hooks_path
 mkdir -p "${REPO_ROOT}/.worktrees" "$LOG_DIR"
+
+# The verification record is only trusted if THIS run writes it on full success.
+# Drop any record from a previous run up front, and drop anything an agent may have
+# written into LOG_DIR mid-run if the pipeline exits unsuccessfully.
+rm -f "$TRAILERS_FILE"
+trap 'rc=$?; if (( rc != 0 )); then rm -f "$TRAILERS_FILE"; fi' EXIT
 if [[ ! -d "$WORKTREE_DIR" ]]; then
   if git show-ref --verify --quiet "refs/heads/${BRANCH_NAME}"; then
     git worktree add "$WORKTREE_DIR" "$BRANCH_NAME"
@@ -197,7 +204,7 @@ fi
   TOTAL_ELAPSED="$(( $(date +%s) - PIPELINE_START ))s"
   VERIFIED_SHA="$(git rev-parse --short HEAD)"
 
-  cat <<EOF > "${LOG_DIR}/trailers.txt"
+  cat <<EOF > "$TRAILERS_FILE"
 Work-Order: ${WO_FILE}
 Verified-Commit: ${VERIFIED_SHA}
 Factory-Attempts: ${ATTEMPTS}

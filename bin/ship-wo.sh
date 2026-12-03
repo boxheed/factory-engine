@@ -104,9 +104,46 @@ if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
 fi
 
 PRE_SHIP_SHA="$(git rev-parse --short HEAD)"
+PRE_SHIP_SHA_FULL="$(git rev-parse HEAD)"
+
+# Snapshot verification evidence BEFORE any agent runs, so the wiki stage cannot
+# alter what gets recorded in the merge commit, Work Order, or run log.
+TRAILERS_CONTENT="$(cat "$TRAILERS_FILE")"
+trailer_value() {
+  awk -F': *' -v key="$1" '$1 == key {print $2}' <<< "$TRAILERS_CONTENT"
+}
+ATTEMPTS="$(trailer_value Factory-Attempts)"
+DURATIONS="$(trailer_value Stage-Durations)"
+VERIFY_SENSOR="$(trailer_value Verify-Sensor)"
+QA_VERDICT="$(trailer_value QA-Verdict)"
+QA_MODEL="$(trailer_value QA-Model)"
+REVIEW_VERDICT="$(trailer_value Review-Verdict)"
+REVIEW_MODEL="$(trailer_value Review-Model)"
+
+# Transactional ship: if anything fails between the merge and the final factory
+# commit, restore DEFAULT_BRANCH to its pre-ship state. The feature branch,
+# worktree, and verification record are untouched until SHIP_COMMITTED=true,
+# so ship-wo.sh can simply be re-run after fixing the cause.
+SHIP_COMMITTED=false
+rollback_ship() {
+  local rc=$?
+  if [[ "$SHIP_COMMITTED" != true ]] && (( rc != 0 )); then
+    echo "" >&2
+    echo "=== SHIP FAILED (exit ${rc}): rolling back ${DEFAULT_BRANCH} to ${PRE_SHIP_SHA} ===" >&2
+    git merge --abort >/dev/null 2>&1 || true
+    git reset --hard --quiet "$PRE_SHIP_SHA_FULL" || true
+    # The pre-flight check guaranteed a clean tree, so any untracked files now
+    # present were created during this ship attempt.
+    git clean -fd --quiet || true
+    echo "${BRANCH_NAME}, its worktree, and ${TRAILERS_FILE} were left intact. Fix the cause and re-run ship-wo.sh." >&2
+  fi
+  return "$rc"
+}
+trap rollback_ship EXIT
+trap 'exit 130' INT TERM
 
 MERGE_MSG="$(printf "feat: merge %s (%s)\n\n%s\nManual-Edits: %s\nQuota-Hit: %s" \
-  "$WO_ID" "$WO_SLUG" "$(cat "$TRAILERS_FILE")" "$MANUAL_EDITS" "$QUOTA_HIT")"
+  "$WO_ID" "$WO_SLUG" "$TRAILERS_CONTENT" "$MANUAL_EDITS" "$QUOTA_HIT")"
 
 git merge --no-ff "$BRANCH_NAME" -m "$MERGE_MSG"
 MERGE_SHA="$(git rev-parse --short HEAD)"
@@ -156,15 +193,7 @@ if [[ -d "$WIKI_DIR" ]]; then
   fi
 fi
 
-# Log telemetry row and record verification evidence
-ATTEMPTS="$(awk -F': *' '/^Factory-Attempts:/ {print $2}' "$TRAILERS_FILE")"
-DURATIONS="$(awk -F': *' '/^Stage-Durations:/ {print $2}' "$TRAILERS_FILE")"
-VERIFY_SENSOR="$(awk -F': *' '/^Verify-Sensor:/ {print $2}' "$TRAILERS_FILE")"
-QA_VERDICT="$(awk -F': *' '/^QA-Verdict:/ {print $2}' "$TRAILERS_FILE")"
-QA_MODEL="$(awk -F': *' '/^QA-Model:/ {print $2}' "$TRAILERS_FILE")"
-REVIEW_VERDICT="$(awk -F': *' '/^Review-Verdict:/ {print $2}' "$TRAILERS_FILE")"
-REVIEW_MODEL="$(awk -F': *' '/^Review-Model:/ {print $2}' "$TRAILERS_FILE")"
-
+# Record verification evidence (values snapshotted before the wiki stage)
 if [[ -f "$WO_FILE" ]]; then
   sed -i -E "s|^(- \*\*Status:\*\*).*|\1 Done|" "$WO_FILE"
   sed -i -E "s|^- \[ \]|- [x]|" "$WO_FILE"
@@ -190,6 +219,10 @@ git add "$WO_FILE" "$RUN_LOG"
 LOG_MSG="$(printf "chore(factory): mark %s done and log run\n\nRefs: %s\nMerge-Commit: %s" \
   "$WO_ID" "$WO_ID" "$MERGE_SHA")"
 git commit -m "$LOG_MSG"
+
+# Point of no return: DEFAULT_BRANCH now holds the complete shipped state.
+# Failures during cleanup/export below must not roll it back.
+SHIP_COMMITTED=true
 
 echo "=== Cleaning up worktree, branch, and run logs ==="
 git worktree remove "$WORKTREE_DIR"

@@ -77,6 +77,8 @@ dev/
 | :--- | :--- | :--- |
 | `PLAN_MODEL` / `BUILD_MODEL` / `QA_MODEL` / `REVIEW_MODEL` / `WIKI_MODEL` | See `bin/*.sh` | Override model IDs validated against `agy models`. |
 | `AGY_BIN` / `AGY_FLAGS` | `agy` / `""` | Swap coding harness binary or pass extra CLI flags. |
+| `FACTORY_STAGE_TIMEOUT` | `60m` | Wall-clock limit per non-interactive agent stage (build, QA, review, wiki). Uses GNU `timeout` syntax; `0` disables. |
+| `FACTORY_STAGE_KILL_GRACE` | `30s` | Grace period after `SIGTERM` before a timed-out agent is `SIGKILL`ed. |
 | `DEFAULT_BRANCH` | `main` | Default target branch for `setup-workspace.sh` and `ship-wo.sh`. |
 | `VERIFY_CMD` | `./scripts/verify.sh` | Deterministic sensor command executed by `run-wo.sh`. |
 | `WIKI_DIR` | `docs/wiki` | Path to the project knowledge base vault. |
