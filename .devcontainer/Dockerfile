@@ -14,7 +14,7 @@ ARG OBSIDIAN_WIKI_REF="2083411aa873fff20106f0797b5e897a9df60677"
 RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
   && useradd -s /bin/bash --uid "${USER_UID}" --gid "${USER_GID}" -m "${USERNAME}"
 
-ADD install_packages /usr/bin
+COPY install_packages /usr/bin
 RUN chmod +x /usr/bin/install_packages
 
 RUN install_packages \
@@ -63,11 +63,21 @@ USER ${USERNAME}
 
 ENV FACTORY_HOME="/opt/factory"
 ENV FACTORY_OUTBOX_DIR="/outbox"
-ENV PATH="/opt/factory/bin:/home/${USERNAME}/.local/bin:${PATH}"
+ENV PATH="/opt/factory/bin:${PATH}:/home/${USERNAME}/.local/bin"
 
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash \
-  && echo 'export PATH="/opt/factory/bin:$HOME/.local/bin:$PATH"' >> ~/.bashrc \
-  && echo 'export PATH="/opt/factory/bin:$HOME/.local/bin:$PATH"' >> ~/.profile
+  && echo 'case ":${PATH}:" in *:/opt/factory/bin:*) ;; *) export PATH="/opt/factory/bin:${PATH}" ;; esac' >> ~/.bashrc \
+  && echo 'case ":${PATH}:" in *:"$HOME/.local/bin":*) ;; *) export PATH="${PATH}:$HOME/.local/bin" ;; esac' >> ~/.bashrc \
+  && echo 'case ":${PATH}:" in *:/opt/factory/bin:*) ;; *) export PATH="/opt/factory/bin:${PATH}" ;; esac' >> ~/.profile \
+  && echo 'case ":${PATH}:" in *:"$HOME/.local/bin":*) ;; *) export PATH="${PATH}:$HOME/.local/bin" ;; esac' >> ~/.profile
+
+# Move agy CLI to a root-owned system directory so agents cannot replace it
+USER root
+RUN mv "/home/${USERNAME}/.local/bin/agy" /usr/local/bin/agy \
+  && chown root:root /usr/local/bin/agy \
+  && chmod 0755 /usr/local/bin/agy
+
+USER ${USERNAME}
 
 # --- Self-hosting dev stage (used only by factory-engine/.devcontainer/devcontainer.json) ---
 FROM runtime AS engine-dev

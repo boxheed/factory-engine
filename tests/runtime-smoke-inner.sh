@@ -34,7 +34,18 @@ fi
 test "$(git config --system --get core.hooksPath)" = "/opt/factory/githooks"
 command -v setup-workspace.sh >/dev/null
 command -v run-wo.sh >/dev/null
-command -v agy >/dev/null
+test "$(command -v agy)" = "/usr/local/bin/agy"
+if test -w /usr/local/bin/agy || touch /usr/local/bin/agy 2>/dev/null; then
+  echo "ERROR: /usr/local/bin/agy is writable by $(id -un)!" >&2
+  exit 1
+fi
+case ":${PATH}:" in
+  *:/usr/bin:*:/home/vscode/.local/bin:*) ;;
+  *)
+    echo "ERROR: /usr/bin does not precede /home/vscode/.local/bin in PATH (${PATH})" >&2
+    exit 1
+    ;;
+esac
 
 # Verify skills.json is valid JSON and every first-party + allowlisted external skill exists
 jq -e '.entries | length == 2' /home/vscode/.gemini/config/skills.json >/dev/null

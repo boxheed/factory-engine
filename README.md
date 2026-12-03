@@ -41,6 +41,12 @@ dev/
 3. **Role-Scoped Pipeline & Post-Stage Guards:** `run-wo.sh` runs each stage (`build`, `qa`, `review`) in a fresh context with distinct `FACTORY_ROLE` identities. `githooks/pre-commit` enforces role path boundaries immediately, while the outer orchestrator shell independently verifies `core.hooksPath` integrity, commit ancestry (no history rewrites), and `git diff`/`git status` bounds after every agent call.
 4. **Human-Gated Shipping (`/outbox`):** `ship-wo.sh` merges verified Work Orders onto local `main` in `/workspace`, compiles updates to `docs/wiki`, and exports a self-contained Git bundle to `/outbox/<wo-slug>.bundle` so you can pull verified commits into your host repository deliberately (`git pull <bundle> main`).
 
+## Threat Model & Containment Scope
+
+- **Kernel-Enforced Boundaries:** `/repo` (host repository), `/opt/factory` (orchestrator, hooks, skills), `/opt/external-skills`, `~/.gemini/config/skills.json`, and `/usr/local/bin/agy` are either mounted `readonly` or owned by `root` inside a container with no `sudo`. Agents cannot mutate host files, Ring-0 scripts, hook code, or the `agy` binary.
+- **Same-UID Defense-in-Depth:** Orchestrator scripts and agent processes currently share the `vscode` UID. To prevent sloppy or adversarial agents from fooling post-stage checks, `lib/common.sh` demotes `~/.local/bin` to the end of `PATH`, resolves system `git`/`timeout` from trusted paths, runs inspection guards through `factory_guard_git` (`GIT_CONFIG_GLOBAL=/dev/null`, `core.fsmonitor=`, `diff.external=`), and snapshots `git config --list --show-origin` across every stage.
+- **Current Limits:** Because agents and the orchestrator still share the `vscode` UID inside the container, a deliberately malicious agent could still tamper with writable areas like `~/.gemini/` (outside `config/skills.json`) or attempt process-level interference. Full adversarial isolation against a hostile same-UID agent would require per-stage UID/container separation and network egress controls.
+
 ## Onboarding a Sibling Project
 
 1. Ensure the project conforms to the factory contract:
@@ -82,4 +88,5 @@ dev/
 | `DEFAULT_BRANCH` | `main` | Default target branch for `setup-workspace.sh` and `ship-wo.sh`. |
 | `VERIFY_CMD` | `./scripts/verify.sh` | Deterministic sensor command executed by `run-wo.sh`. |
 | `WIKI_DIR` | `docs/wiki` | Path to the project knowledge base vault. |
+| `FACTORY_EXTRA_PROTECTED_PATHS` | `""` | Colon-separated extra paths protected from `FACTORY_ROLE=build` (e.g. `package.json:config/lock.json`). |
 | `FACTORY_OUTBOX_DIR` | `/outbox` | Directory where `ship-wo.sh` writes verified Git bundles. |
