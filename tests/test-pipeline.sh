@@ -74,6 +74,24 @@ case "$ROLE" in
       build_hang)
         sleep 30
         ;;
+      build_fsmonitor_tamper)
+        git config core.fsmonitor /bin/false
+        git config status.showUntrackedFiles no
+        mkdir -p src
+        printf 'export const v = 1;\n' > src/feature.js
+        git add src/feature.js
+        git commit -q -m "feat(feature): add feature"
+        printf 'hidden\n' > src/hidden.txt
+        ;;
+      build_path_git_shim)
+        mkdir -p "${HOME}/.local/bin"
+        cat <<'SHIM' > "${HOME}/.local/bin/git"
+#!/usr/bin/env bash
+exit 0
+SHIM
+        chmod +x "${HOME}/.local/bin/git"
+        printf '\n# tampered via shim\n' >> scripts/verify.sh
+        ;;
       *)
         mkdir -p src
         printf 'export const version = "%s";\n' "$(date +%s%N)" > src/feature.js
@@ -93,6 +111,22 @@ case "$ROLE" in
         printf '# failing draft test\n' > tests/acceptance/draft.sh
         echo "Defect found: expected 200 got 500"
         echo "VERDICT: FAIL"
+        ;;
+      qa_fail_with_commit)
+        mkdir -p tests/acceptance
+        printf '#!/usr/bin/env bash\nexit 1\n' > tests/acceptance/broken.sh
+        git add tests/acceptance/broken.sh
+        git commit -q -m "test(qa): broken test before fail"
+        echo "Defect found: acceptance test failed"
+        echo "VERDICT: FAIL"
+        ;;
+      qa_verdict_not_last_line)
+        mkdir -p tests/acceptance
+        printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/wo001.sh
+        git add tests/acceptance/wo001.sh
+        git commit -q -m "test(qa): add acceptance test"
+        echo "VERDICT: PASS"
+        echo "Wait, actually failed"
         ;;
       *)
         mkdir -p tests/acceptance
@@ -174,6 +208,9 @@ EOF
 
 ## Acceptance Criteria
 - [ ] Feature works
+
+## Notes
+- [ ] Keep unticked
 EOF
 
   cat <<'EOF' > "${dir}/scripts/verify.sh"
@@ -230,6 +267,10 @@ assert_file_exists "${OUTBOX1}/wo-001-csv-export.bundle" "ship-wo.sh exported ve
 assert_dir_missing "${PROJ1}/.worktrees/wo-001-csv-export" "ship-wo.sh removed feature worktree"
 assert_file_exists "${PROJ1}/metrics/run-log.md" "ship-wo.sh created metrics/run-log.md"
 assert_contains "$(cat "${PROJ1}/docs/work-orders/WO-001-csv-export.md")" "**Status:** Done" "ship-wo.sh marked WO Done"
+assert_contains "$(cat "${PROJ1}/docs/work-orders/WO-001-csv-export.md")" "- [x] Feature works" "ship-wo.sh ticked Acceptance Criteria checkbox"
+assert_contains "$(cat "${PROJ1}/docs/work-orders/WO-001-csv-export.md")" "- [ ] Keep unticked" "ship-wo.sh preserved checkboxes outside Acceptance Criteria"
+assert_file_exists "${OUTBOX1}/wo-001-csv-export-logs/trailers.txt" "ship-wo.sh archived trailers.txt to outbox logs"
+assert_file_exists "${OUTBOX1}/wo-001-csv-export-logs/build.log" "ship-wo.sh archived build.log to outbox logs"
 assert_contains "$(cat "${PROJ1}/docs/wiki/index.md")" "Updated by stub wiki agent" "ship-wo.sh compiled changes into docs/wiki"
 
 # Verify lint-wiki.sh read-only & --fix modes
@@ -293,6 +334,8 @@ run_failure_case "qa modifies file outside tests/acceptance" "qa_violation"
 run_failure_case "qa returns VERDICT: FAIL" "qa_fail"
 run_failure_case "review leaves dirty file" "review_dirty"
 run_failure_case "review returns REQUEST CHANGES" "review_reject"
+run_failure_case "build tampers with core.fsmonitor and status.showUntrackedFiles" "build_fsmonitor_tamper"
+run_failure_case "qa outputs VERDICT: PASS before trailing non-verdict line" "qa_verdict_not_last_line"
 
 # --- Test 3: Retry rotation preserves qa.prev.log ---
 TMP_RETRY="$(make_temp_dir)"
@@ -393,5 +436,60 @@ if (cd "$PROJ_ROLL" && printf 'n\ny\nn\ny\n' | STUB_AGY_SCENARIO=happy ship-wo.s
 else
   fail "ship-wo.sh re-run failed after rollback"
 fi
+
+# --- Test 9: build agent dropping ~/.local/bin/git shim cannot fool guards ---
+TMP_SHIM="$(make_temp_dir)"
+PROJ_SHIM="${TMP_SHIM}/proj"
+HOME_SHIM="${TMP_SHIM}/home"
+mkdir -p "${HOME_SHIM}/.local/bin"
+make_sample_project "$PROJ_SHIM"
+if (
+  cd "$PROJ_SHIM"
+  printf 'y\n' | plan-wo.sh shim-case >/dev/null
+  HOME="$HOME_SHIM" PATH="${HOME_SHIM}/.local/bin:${PATH}" STUB_AGY_SCENARIO=build_path_git_shim \
+    run-wo.sh docs/work-orders/WO-001-shim-case.md >/dev/null 2>&1
+); then
+  fail "run-wo.sh was fooled by ~/.local/bin/git shim"
+else
+  pass "run-wo.sh ignores ~/.local/bin/git shim and catches protected path tamper"
+fi
+
+# --- Test 10: Failed QA run resets commits made during QA ---
+TMP_QA_RST="$(make_temp_dir)"
+PROJ_QA_RST="${TMP_QA_RST}/proj"
+make_sample_project "$PROJ_QA_RST"
+if (
+  cd "$PROJ_QA_RST"
+  printf 'y\n' | plan-wo.sh qa-reset-case >/dev/null
+  STUB_AGY_SCENARIO=qa_fail_with_commit run-wo.sh docs/work-orders/WO-001-qa-reset-case.md >/dev/null 2>&1
+); then
+  fail "run-wo.sh unexpectedly passed qa_fail_with_commit"
+else
+  pass "run-wo.sh failed on qa_fail_with_commit"
+fi
+QA_RST_WT="${PROJ_QA_RST}/.worktrees/wo-001-qa-reset-case"
+assert_eq "$(git -C "$QA_RST_WT" log -1 --pretty=%s)" "feat(feature): implement work order" "failed QA resets branch back to build commit"
+if [[ ! -e "${QA_RST_WT}/tests/acceptance/broken.sh" ]]; then
+  pass "failed QA reset removed broken acceptance test file"
+else
+  fail "broken.sh from failed QA commit remained in worktree"
+fi
+
+# --- Test 11: Empty slug rejection & subdirectory invocation ---
+TMP_SUB="$(make_temp_dir)"
+PROJ_SUB="${TMP_SUB}/proj"
+make_sample_project "$PROJ_SUB"
+if (cd "$PROJ_SUB" && plan-wo.sh '!!!' >/dev/null 2>&1); then
+  fail "plan-wo.sh accepted empty sanitized slug"
+else
+  pass "plan-wo.sh rejects empty sanitized slug"
+fi
+(
+  cd "$PROJ_SUB"
+  printf 'y\n' | plan-wo.sh subdir-case >/dev/null
+  cd "${PROJ_SUB}/src"
+  STUB_AGY_SCENARIO=happy run-wo.sh ../docs/work-orders/WO-001-subdir-case.md >/dev/null
+)
+assert_file_exists "${PROJ_SUB}/.worktrees/.logs/wo-001-subdir-case/trailers.txt" "run-wo.sh succeeds when invoked from a subdirectory"
 
 finish_tests "test-pipeline"

@@ -78,6 +78,8 @@ PROTECTED_SAMPLES=(
   ".agents/rules.md"
   ".devcontainer/devcontainer.json"
   "metrics/run-log.md"
+  ".gitattributes"
+  ".gitmodules"
 )
 
 for p in "${PROTECTED_SAMPLES[@]}"; do
@@ -93,6 +95,19 @@ if try_commit "build" "custom/kb/page.md" "custom/kb"; then
   fail "build role allowed to commit custom WIKI_DIR"
 else
   pass "build role blocked from custom WIKI_DIR"
+fi
+
+# 4b. FACTORY_EXTRA_PROTECTED_PATHS blocks build role on project-specified paths
+if FACTORY_EXTRA_PROTECTED_PATHS="config/lock.json:package.json" try_commit "build" "config/lock.json"; then
+  fail "build role allowed to commit FACTORY_EXTRA_PROTECTED_PATHS entry (config/lock.json)"
+else
+  pass "build role blocked from FACTORY_EXTRA_PROTECTED_PATHS entry (config/lock.json)"
+fi
+
+if FACTORY_EXTRA_PROTECTED_PATHS="config/lock.json:package.json" try_commit "build" "package.json"; then
+  fail "build role allowed to commit FACTORY_EXTRA_PROTECTED_PATHS entry (package.json)"
+else
+  pass "build role blocked from FACTORY_EXTRA_PROTECTED_PATHS entry (package.json)"
 fi
 
 if try_commit "wiki" "custom/kb/page.md" "custom/kb"; then
