@@ -13,7 +13,14 @@ fi
 
 RAW_SLUG="$1"
 SLUG="$(echo "$RAW_SLUG" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g')"
-PLAN_MODEL="${PLAN_MODEL:-gemini-4-neon-high}"
+if [[ -z "$SLUG" ]]; then
+  echo "Error: Slug '${RAW_SLUG}' produced an empty Work Order slug. Use at least one alphanumeric character." >&2
+  exit 1
+fi
+
+REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
 TEMPLATE="docs/work-orders/TEMPLATE.md"
 
 if [[ ! -f "$TEMPLATE" ]]; then

@@ -81,7 +81,7 @@ dev/
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `PLAN_MODEL` / `BUILD_MODEL` / `QA_MODEL` / `REVIEW_MODEL` / `WIKI_MODEL` | See `bin/*.sh` | Override model IDs validated against `agy models`. |
+| `PLAN_MODEL` / `BUILD_MODEL` / `QA_MODEL` / `REVIEW_MODEL` / `WIKI_MODEL` | See `lib/common.sh` | Override model IDs validated against `agy models`. |
 | `AGY_BIN` / `AGY_FLAGS` | `agy` / `""` | Swap coding harness binary or pass extra CLI flags. |
 | `FACTORY_STAGE_TIMEOUT` | `60m` | Wall-clock limit per non-interactive agent stage (build, QA, review, wiki). Uses GNU `timeout` syntax; `0` disables. |
 | `FACTORY_STAGE_KILL_GRACE` | `30s` | Grace period after `SIGTERM` before a timed-out agent is `SIGKILL`ed. |

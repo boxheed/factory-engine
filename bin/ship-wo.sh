@@ -11,10 +11,10 @@ if [[ $# -lt 1 ]]; then
   exit 1
 fi
 
-WO_FILE="$1"
-WIKI_MODEL="${WIKI_MODEL:-gemini-4-hydrogen-high}"
+REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
+WO_FILE="$(factory_repo_relpath "$REPO_ROOT" "$1")"
+cd "$REPO_ROOT"
 
-REPO_ROOT="$(git rev-parse --show-toplevel)"
 WO_SLUG="$(basename "$WO_FILE" .md | tr '[:upper:]' '[:lower:]')"
 WO_ID="$(basename "$WO_FILE" .md | cut -d'-' -f1-2)"
 BRANCH_NAME="feat/${WO_SLUG}"
@@ -23,16 +23,26 @@ LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
 TRAILERS_FILE="${LOG_DIR}/trailers.txt"
 RUN_LOG="metrics/run-log.md"
 
+SHIP_LOCK_OPEN=false
+if [[ -d "$LOG_DIR" ]] && command -v flock >/dev/null 2>&1; then
+  exec 9>"${LOG_DIR}/.lock"
+  flock -n 9 || {
+    echo "Error: Another factory operation is already running for ${WO_SLUG}." >&2
+    exit 1
+  }
+  SHIP_LOCK_OPEN=true
+fi
+
 factory_enforce_hooks_path
 
 # Pre-flight checks
-CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+CURRENT_BRANCH="$(factory_guard_git rev-parse --abbrev-ref HEAD)"
 if [[ "$CURRENT_BRANCH" != "$DEFAULT_BRANCH" ]]; then
   echo "Error: Run ship-wo.sh from '${DEFAULT_BRANCH}' (currently on '${CURRENT_BRANCH}')." >&2
   exit 1
 fi
 
-if [[ -n "$(git status --porcelain)" ]]; then
+if [[ -n "$(factory_guard_git status --porcelain)" ]]; then
   echo "Error: Working tree on '${DEFAULT_BRANCH}' has uncommitted changes. Commit or stash them first." >&2
   exit 1
 fi
@@ -42,7 +52,7 @@ if [[ ! -d "$WORKTREE_DIR" ]]; then
   exit 1
 fi
 
-if [[ -n "$(git -C "$WORKTREE_DIR" status --porcelain)" ]]; then
+if [[ -n "$(factory_guard_git -C "$WORKTREE_DIR" status --porcelain)" ]]; then
   echo "Error: Worktree ${WORKTREE_DIR} has uncommitted changes." >&2
   echo "Inspect and commit them inside the worktree, then re-run run-wo.sh:" >&2
   echo "  git -C ${WORKTREE_DIR} status" >&2
@@ -55,7 +65,7 @@ if [[ ! -f "$TRAILERS_FILE" ]]; then
   exit 1
 fi
 
-BRANCH_SHA="$(git rev-parse --short "$BRANCH_NAME")"
+BRANCH_SHA="$(factory_guard_git rev-parse --short "$BRANCH_NAME")"
 VERIFIED_SHA="$(awk -F': *' '/^Verified-Commit:/ {print $2}' "$TRAILERS_FILE" || true)"
 if [[ "$BRANCH_SHA" != "$VERIFIED_SHA" ]]; then
   echo "Error: ${BRANCH_NAME} (${BRANCH_SHA}) has changed since last verified run (${VERIFIED_SHA:-none})." >&2
@@ -103,8 +113,8 @@ if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
   exit 0
 fi
 
-PRE_SHIP_SHA="$(git rev-parse --short HEAD)"
-PRE_SHIP_SHA_FULL="$(git rev-parse HEAD)"
+PRE_SHIP_SHA="$(factory_guard_git rev-parse --short HEAD)"
+PRE_SHIP_SHA_FULL="$(factory_guard_git rev-parse HEAD)"
 
 # Snapshot verification evidence BEFORE any agent runs, so the wiki stage cannot
 # alter what gets recorded in the merge commit, Work Order, or run log.
@@ -130,11 +140,11 @@ rollback_ship() {
   if [[ "$SHIP_COMMITTED" != true ]] && (( rc != 0 )); then
     echo "" >&2
     echo "=== SHIP FAILED (exit ${rc}): rolling back ${DEFAULT_BRANCH} to ${PRE_SHIP_SHA} ===" >&2
-    git merge --abort >/dev/null 2>&1 || true
-    git reset --hard --quiet "$PRE_SHIP_SHA_FULL" || true
+    factory_guard_git merge --abort >/dev/null 2>&1 || true
+    factory_guard_git reset --hard --quiet "$PRE_SHIP_SHA_FULL" || true
     # The pre-flight check guaranteed a clean tree, so any untracked files now
     # present were created during this ship attempt.
-    git clean -fd --quiet || true
+    factory_guard_git clean -fd --quiet || true
     echo "${BRANCH_NAME}, its worktree, and ${TRAILERS_FILE} were left intact. Fix the cause and re-run ship-wo.sh." >&2
   fi
   return "$rc"
@@ -145,42 +155,28 @@ trap 'exit 130' INT TERM
 MERGE_MSG="$(printf "feat: merge %s (%s)\n\n%s\nManual-Edits: %s\nQuota-Hit: %s" \
   "$WO_ID" "$WO_SLUG" "$TRAILERS_CONTENT" "$MANUAL_EDITS" "$QUOTA_HIT")"
 
-git merge --no-ff "$BRANCH_NAME" -m "$MERGE_MSG"
-MERGE_SHA="$(git rev-parse --short HEAD)"
+"$_FACTORY_GIT_BIN" merge --no-ff "$BRANCH_NAME" -m "$MERGE_MSG"
+MERGE_SHA="$(factory_guard_git rev-parse --short HEAD)"
 
 # Compile merged changes into obsidian-wiki
 if [[ -d "$WIKI_DIR" ]]; then
   echo "=== Compiling ${WO_ID} into ${WIKI_DIR} (Model: ${WIKI_MODEL}) ==="
   T0="$(date +%s)"
-  FACTORY_ROLE=wiki \
-  GIT_AUTHOR_NAME="Factory Wiki (${WIKI_MODEL})" \
-  GIT_AUTHOR_EMAIL="factory-wiki@local" \
-  GIT_COMMITTER_NAME="Factory Wiki (${WIKI_MODEL})" \
-  GIT_COMMITTER_EMAIL="factory-wiki@local" \
-    factory_run_agent "$WIKI_MODEL" \
-      "Using obsidian-wiki skills against vault ${WIKI_DIR}, ingest ${WO_FILE} and the merged diff from 'git show --stat HEAD' / 'git diff HEAD~1..HEAD'. Treat ${WIKI_DIR} as the resolved OBSIDIAN_VAULT_PATH directly (do not require .env or the obsidian-wiki CLI binary; edit Markdown files directly). Update affected module/concept pages, refresh index.md, and append a semantic entry to log.md. Do not ask follow-up questions."
+  GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
+  factory_run_role wiki "$WIKI_MODEL" \
+    "Using obsidian-wiki skills against vault ${WIKI_DIR}, ingest ${WO_FILE} and the merged diff from 'git show --stat HEAD' / 'git diff HEAD~1..HEAD'. Treat ${WIKI_DIR} as the resolved OBSIDIAN_VAULT_PATH directly (do not require .env or the obsidian-wiki CLI binary; edit Markdown files directly). Update affected module/concept pages, refresh index.md, and append a semantic entry to log.md. Do not ask follow-up questions."
   WIKI_ELAPSED="$(( $(date +%s) - T0 ))s"
 
-  factory_assert_hooks_intact
-  factory_assert_ancestor "$MERGE_SHA" HEAD "wiki compile"
-
+  factory_assert_stage_integrity . "$MERGE_SHA" "$GIT_CFG_BEFORE" "wiki compile"
   if [[ "$WIKI_DIR" != /* ]]; then
-    WIKI_VIOLATIONS_COMMITTED="$(git diff --name-only "${MERGE_SHA}..HEAD" -- ":!${WIKI_DIR}")"
-    WIKI_VIOLATIONS_DIRTY="$(git status --porcelain -- ":!${WIKI_DIR}")"
+    factory_assert_scope "$MERGE_SHA" "wiki compile" allow "$WIKI_DIR"
   else
-    WIKI_VIOLATIONS_COMMITTED="$(git diff --name-only "${MERGE_SHA}..HEAD")"
-    WIKI_VIOLATIONS_DIRTY="$(git status --porcelain)"
-  fi
-  if [[ -n "$WIKI_VIOLATIONS_COMMITTED" || -n "$WIKI_VIOLATIONS_DIRTY" ]]; then
-    echo "BOUNDARY VIOLATION: wiki compilation modified files outside ${WIKI_DIR}:" >&2
-    [[ -n "$WIKI_VIOLATIONS_COMMITTED" ]] && echo "$WIKI_VIOLATIONS_COMMITTED" >&2
-    [[ -n "$WIKI_VIOLATIONS_DIRTY" ]] && echo "$WIKI_VIOLATIONS_DIRTY" >&2
-    exit 1
+    factory_assert_scope "$MERGE_SHA" "wiki compile" readonly
   fi
 
-  if [[ "$WIKI_DIR" != /* ]] && ! git check-ignore -q "$WIKI_DIR" 2>/dev/null; then
-    if [[ -n "$(git status --porcelain -- "$WIKI_DIR")" ]]; then
-      git add "$WIKI_DIR"
+  if [[ "$WIKI_DIR" != /* ]] && ! factory_guard_git check-ignore -q "$WIKI_DIR" 2>/dev/null; then
+    if [[ -n "$(factory_guard_git status --porcelain -- "$WIKI_DIR")" ]]; then
+      "$_FACTORY_GIT_BIN" add "$WIKI_DIR"
       WIKI_MSG="$(printf "docs(wiki): compile %s into knowledge base\n\nRefs: %s\nSource-Commit: %s\nWiki-Duration: %s" \
         "$WO_ID" "$WO_ID" "$MERGE_SHA" "$WIKI_ELAPSED")"
       FACTORY_ROLE=wiki \
@@ -188,18 +184,40 @@ if [[ -d "$WIKI_DIR" ]]; then
       GIT_AUTHOR_EMAIL="factory-wiki@local" \
       GIT_COMMITTER_NAME="Factory Wiki (${WIKI_MODEL})" \
       GIT_COMMITTER_EMAIL="factory-wiki@local" \
-        git commit -m "$WIKI_MSG"
+        "$_FACTORY_GIT_BIN" commit -m "$WIKI_MSG"
     fi
   fi
 fi
 
 # Record verification evidence (values snapshotted before the wiki stage)
 if [[ -f "$WO_FILE" ]]; then
-  sed -i -E "s|^(- \*\*Status:\*\*).*|\1 Done|" "$WO_FILE"
-  sed -i -E "s|^- \[ \]|- [x]|" "$WO_FILE"
-  sed -i -E "s|^(- \*\*\`\./scripts/verify\.sh\`:\*\*).*|\1 ${VERIFY_SENSOR} (commit \`${VERIFIED_SHA}\`)|" "$WO_FILE"
-  sed -i -E "s|^(- \*\*\`/factory-qa\` Verdict:\*\*).*|\1 ${QA_VERDICT} (model: \`${QA_MODEL}\`)|" "$WO_FILE"
-  sed -i -E "s|^(- \*\*\`/factory-review\` Verdict:\*\*).*|\1 ${REVIEW_VERDICT} (model: \`${REVIEW_MODEL}\`)|" "$WO_FILE"
+  WO_TMP="$(mktemp "${WO_FILE}.tmp.XXXXXX")"
+  awk -v verify_sensor="$VERIFY_SENSOR" \
+      -v verified_sha="$VERIFIED_SHA" \
+      -v qa_verdict="$QA_VERDICT" \
+      -v qa_model="$QA_MODEL" \
+      -v review_verdict="$REVIEW_VERDICT" \
+      -v review_model="$REVIEW_MODEL" '
+    BEGIN { in_ac = 0 }
+    /^## / {
+      in_ac = ($0 ~ /^## Acceptance Criteria([[:space:]]|$)/) ? 1 : 0
+    }
+    {
+      if (in_ac && $0 ~ /^- \[ \]/) {
+        sub(/^- \[ \]/, "- [x]")
+      } else if ($0 ~ /^- \*\*`\.\/scripts\/verify\.sh`:\*\*/) {
+        $0 = "- **`./scripts/verify.sh`:** " verify_sensor " (commit `" verified_sha "`)"
+      } else if ($0 ~ /^- \*\*`\/factory-qa` Verdict:\*\*/) {
+        $0 = "- **`/factory-qa` Verdict:** " qa_verdict " (model: `" qa_model "`)"
+      } else if ($0 ~ /^- \*\*`\/factory-review` Verdict:\*\*/) {
+        $0 = "- **`/factory-review` Verdict:** " review_verdict " (model: `" review_model "`)"
+      } else if ($0 ~ /^- \*\*Status:\*\*/) {
+        $0 = "- **Status:** Done"
+      }
+      print
+    }
+  ' "$WO_FILE" > "$WO_TMP"
+  mv "$WO_TMP" "$WO_FILE"
 fi
 
 mkdir -p "$(dirname "$RUN_LOG")"
@@ -215,18 +233,32 @@ fi
 TODAY="$(date +%Y-%m-%d)"
 echo "| ${TODAY} | ${WO_ID} | Factory | ${ATTEMPTS} | \`${DURATIONS}\` | ${QUOTA_HIT} | ${MANUAL_EDITS} | Shipped |" >> "$RUN_LOG"
 
-git add "$WO_FILE" "$RUN_LOG"
+"$_FACTORY_GIT_BIN" add "$WO_FILE" "$RUN_LOG"
 LOG_MSG="$(printf "chore(factory): mark %s done and log run\n\nRefs: %s\nMerge-Commit: %s" \
   "$WO_ID" "$WO_ID" "$MERGE_SHA")"
-git commit -m "$LOG_MSG"
+"$_FACTORY_GIT_BIN" commit -m "$LOG_MSG"
 
 # Point of no return: DEFAULT_BRANCH now holds the complete shipped state.
 # Failures during cleanup/export below must not roll it back.
 SHIP_COMMITTED=true
 
+# Preserve verification logs in /outbox before cleaning up LOG_DIR
+if [[ -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" && -d "$LOG_DIR" ]]; then
+  OUTBOX_LOGS_DIR="${FACTORY_OUTBOX_DIR}/${WO_SLUG}-logs"
+  mkdir -p "$OUTBOX_LOGS_DIR"
+  for log_item in "${LOG_DIR}"/*; do
+    [[ -f "$log_item" ]] || continue
+    [[ "$(basename "$log_item")" == ".lock" ]] && continue
+    cp -f "$log_item" "$OUTBOX_LOGS_DIR/"
+  done
+fi
+
 echo "=== Cleaning up worktree, branch, and run logs ==="
-git worktree remove "$WORKTREE_DIR"
-git branch -d "$BRANCH_NAME"
+"$_FACTORY_GIT_BIN" worktree remove "$WORKTREE_DIR"
+"$_FACTORY_GIT_BIN" branch -d "$BRANCH_NAME"
+if [[ "$SHIP_LOCK_OPEN" == true ]]; then
+  exec 9>&-
+fi
 rm -rf "$LOG_DIR"
 
 # Export a self-contained Git bundle for human pull when running with read-only /repo

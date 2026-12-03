@@ -15,7 +15,8 @@ elif [[ $# -gt 0 ]]; then
   exit 1
 fi
 
-WIKI_MODEL="${WIKI_MODEL:-gemini-4-hydrogen-high}"
+REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
 
 if [[ ! -d "$WIKI_DIR" ]]; then
   echo "Error: Wiki directory not found at ${WIKI_DIR}." >&2
@@ -26,56 +27,42 @@ factory_enforce_hooks_path
 factory_validate_models "$WIKI_MODEL"
 
 if [[ "$FIX_MODE" == true ]]; then
-  if [[ -n "$(git status --porcelain 2>/dev/null || true)" ]]; then
+  if [[ -n "$(factory_guard_git status --porcelain 2>/dev/null || true)" ]]; then
     echo "Error: Working tree has uncommitted changes. Commit or stash them before running --fix." >&2
     exit 1
   fi
 
-  PRE_LINT_SHA="$(git rev-parse HEAD)"
+  PRE_LINT_SHA="$(factory_guard_git rev-parse HEAD)"
+  GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
 
   echo "=== Running obsidian-wiki lint + fix on ${WIKI_DIR} (Model: ${WIKI_MODEL}) ==="
-  FACTORY_ROLE=wiki \
-  GIT_AUTHOR_NAME="Factory Wiki (${WIKI_MODEL})" \
-  GIT_AUTHOR_EMAIL="factory-wiki@local" \
-  GIT_COMMITTER_NAME="Factory Wiki (${WIKI_MODEL})" \
-  GIT_COMMITTER_EMAIL="factory-wiki@local" \
-    factory_run_agent "$WIKI_MODEL" \
-      "Using obsidian-wiki skills against vault ${WIKI_DIR}, run lint, dedup, and cross-linker checks. Treat ${WIKI_DIR} as the resolved OBSIDIAN_VAULT_PATH directly (do not require .env or the obsidian-wiki CLI binary). Apply safe fixes (broken links, missing index.md entries, duplicate stubs), log the maintenance pass in log.md, and list any contradictions or stale architectural claims that need human review. Do not ask follow-up questions."
+  factory_run_role wiki "$WIKI_MODEL" \
+    "Using obsidian-wiki skills against vault ${WIKI_DIR}, run lint, dedup, and cross-linker checks. Treat ${WIKI_DIR} as the resolved OBSIDIAN_VAULT_PATH directly (do not require .env or the obsidian-wiki CLI binary). Apply safe fixes (broken links, missing index.md entries, duplicate stubs), log the maintenance pass in log.md, and list any contradictions or stale architectural claims that need human review. Do not ask follow-up questions."
 
-  factory_assert_hooks_intact
-  factory_assert_ancestor "$PRE_LINT_SHA" HEAD "wiki lint --fix"
-
+  factory_assert_stage_integrity . "$PRE_LINT_SHA" "$GIT_CFG_BEFORE" "wiki lint --fix"
   if [[ "$WIKI_DIR" != /* ]]; then
-    LINT_VIOLATIONS_COMMITTED="$(git diff --name-only "${PRE_LINT_SHA}..HEAD" -- ":!${WIKI_DIR}")"
-    LINT_VIOLATIONS_DIRTY="$(git status --porcelain -- ":!${WIKI_DIR}")"
+    factory_assert_scope "$PRE_LINT_SHA" "wiki lint --fix" allow "$WIKI_DIR"
   else
-    LINT_VIOLATIONS_COMMITTED="$(git diff --name-only "${PRE_LINT_SHA}..HEAD")"
-    LINT_VIOLATIONS_DIRTY="$(git status --porcelain)"
-  fi
-  if [[ -n "$LINT_VIOLATIONS_COMMITTED" || -n "$LINT_VIOLATIONS_DIRTY" ]]; then
-    echo "BOUNDARY VIOLATION: wiki lint --fix modified files outside ${WIKI_DIR}:" >&2
-    [[ -n "$LINT_VIOLATIONS_COMMITTED" ]] && echo "$LINT_VIOLATIONS_COMMITTED" >&2
-    [[ -n "$LINT_VIOLATIONS_DIRTY" ]] && echo "$LINT_VIOLATIONS_DIRTY" >&2
-    exit 1
+    factory_assert_scope "$PRE_LINT_SHA" "wiki lint --fix" readonly
   fi
 
   echo ""
   echo "=== Diff Summary ==="
-  git diff --stat "$WIKI_DIR" 2>/dev/null || true
+  factory_guard_git diff --stat "$WIKI_DIR" 2>/dev/null || true
   echo ""
   echo "Inspect with 'git diff ${WIKI_DIR}', then commit manually if happy:"
   echo "  git add ${WIKI_DIR} && git commit -m 'chore(wiki): lint and cross-link'"
 else
-  PRE_LINT_SHA="$(git rev-parse HEAD)"
-  PRE_LINT_STATUS="$(git status --porcelain)"
+  PRE_LINT_SHA="$(factory_guard_git rev-parse HEAD)"
+  PRE_LINT_STATUS="$(factory_guard_git status --porcelain)"
+  GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
 
   echo "=== Running read-only obsidian-wiki health check on ${WIKI_DIR} (Model: ${WIKI_MODEL}) ==="
-  FACTORY_ROLE=review \
-    factory_run_agent "$WIKI_MODEL" \
-      "Using obsidian-wiki skills against vault ${WIKI_DIR}, run a READ-ONLY lint, dedup, and cross-linker audit. Treat ${WIKI_DIR} as the resolved OBSIDIAN_VAULT_PATH directly (do not require .env or the obsidian-wiki CLI binary). Do NOT modify any files. Report: (1) contradictions or claims superseded by recent code, (2) duplicate or overlapping pages, (3) orphan pages missing from index.md or lacking cross-links. Do not ask follow-up questions."
+  factory_run_role review "$WIKI_MODEL" \
+    "Using obsidian-wiki skills against vault ${WIKI_DIR}, run a READ-ONLY lint, dedup, and cross-linker audit. Treat ${WIKI_DIR} as the resolved OBSIDIAN_VAULT_PATH directly (do not require .env or the obsidian-wiki CLI binary). Do NOT modify any files. Report: (1) contradictions or claims superseded by recent code, (2) duplicate or overlapping pages, (3) orphan pages missing from index.md or lacking cross-links. Do not ask follow-up questions."
 
-  factory_assert_hooks_intact
-  if [[ "$(git rev-parse HEAD)" != "$PRE_LINT_SHA" || "$(git status --porcelain)" != "$PRE_LINT_STATUS" ]]; then
+  factory_assert_stage_integrity . "$PRE_LINT_SHA" "$GIT_CFG_BEFORE" "wiki health check"
+  if [[ "$(factory_guard_git rev-parse HEAD)" != "$PRE_LINT_SHA" || "$(factory_guard_git status --porcelain)" != "$PRE_LINT_STATUS" ]]; then
     echo "BOUNDARY VIOLATION: read-only wiki health check modified files." >&2
     exit 1
   fi

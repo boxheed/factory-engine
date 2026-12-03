@@ -15,6 +15,13 @@ FACTORY_OUTBOX_DIR="${FACTORY_OUTBOX_DIR:-/outbox}"
 AGY_BIN="${AGY_BIN:-agy}"
 AGY_FLAGS="${AGY_FLAGS:-}"
 
+# Default models per role (run `agy models` to verify exact IDs for your plan).
+PLAN_MODEL="${PLAN_MODEL:-gemini-4-neon-high}"
+BUILD_MODEL="${BUILD_MODEL:-gemini-pro-orchestrator-neon}"
+QA_MODEL="${QA_MODEL:-gemini-4-hydrogen-high}"
+REVIEW_MODEL="${REVIEW_MODEL:-claude-sonnet-5-5-medium}"
+WIKI_MODEL="${WIKI_MODEL:-gemini-4-hydrogen-high}"
+
 # Resolve trusted system binaries before any untrusted PATH entries (e.g. ~/.local/bin).
 _factory_find_system_bin() {
   local name="$1"
@@ -217,8 +224,123 @@ factory_run_agent() {
   return "$rc"
 }
 
+factory_run_role() {
+  local role="$1"
+  local model="$2"
+  local prompt="$3"
+  local log_file="${4:-}"
+  local author_label
+
+  case "$role" in
+    build)  author_label="Factory Build" ;;
+    qa)     author_label="Factory QA" ;;
+    review) author_label="Factory Review" ;;
+    wiki)   author_label="Factory Wiki" ;;
+    *)
+      echo "Error: Unknown factory role '${role}'." >&2
+      return 1
+      ;;
+  esac
+
+  if [[ -n "$log_file" ]]; then
+    FACTORY_ROLE="$role" \
+    GIT_AUTHOR_NAME="${author_label} (${model})" \
+    GIT_AUTHOR_EMAIL="factory-${role}@local" \
+    GIT_COMMITTER_NAME="${author_label} (${model})" \
+    GIT_COMMITTER_EMAIL="factory-${role}@local" \
+      factory_run_agent "$model" "$prompt" \
+      | tee "$log_file"
+  else
+    FACTORY_ROLE="$role" \
+    GIT_AUTHOR_NAME="${author_label} (${model})" \
+    GIT_AUTHOR_EMAIL="factory-${role}@local" \
+    GIT_COMMITTER_NAME="${author_label} (${model})" \
+    GIT_COMMITTER_EMAIL="factory-${role}@local" \
+      factory_run_agent "$model" "$prompt"
+  fi
+}
+
+factory_assert_stage_integrity() {
+  local repo_dir="$1"
+  local base_sha="$2"
+  local git_config_before="$3"
+  local stage_name="$4"
+  factory_assert_hooks_intact "$repo_dir"
+  factory_assert_git_config_intact "$git_config_before" "$repo_dir" "$stage_name"
+  (
+    cd "$repo_dir" || return 1
+    factory_assert_ancestor "$base_sha" HEAD "$stage_name"
+  )
+}
+
+factory_assert_scope() {
+  local base_sha="$1"
+  local stage_name="$2"
+  local mode="$3"
+  shift 3
+
+  local -a pathspecs=()
+  local p
+  case "$mode" in
+    deny)
+      pathspecs=("$@")
+      ;;
+    allow)
+      for p in "$@"; do
+        pathspecs+=(":!${p}")
+      done
+      ;;
+    readonly)
+      ;;
+    *)
+      echo "Error: Unknown scope mode '${mode}'." >&2
+      return 1
+      ;;
+  esac
+
+  local committed dirty
+  if (( ${#pathspecs[@]} > 0 )); then
+    committed="$(factory_guard_git diff --name-only "${base_sha}..HEAD" -- "${pathspecs[@]}")"
+    dirty="$(factory_guard_git status --porcelain -- "${pathspecs[@]}")"
+  else
+    committed="$(factory_guard_git diff --name-only "${base_sha}..HEAD")"
+    dirty="$(factory_guard_git status --porcelain)"
+  fi
+
+  if [[ -n "$committed" || -n "$dirty" ]]; then
+    echo "BOUNDARY VIOLATION: ${stage_name} modified files outside allowed scope:" >&2
+    [[ -n "$committed" ]] && echo "$committed" >&2
+    [[ -n "$dirty" ]] && echo "$dirty" >&2
+    return 1
+  fi
+  return 0
+}
+
+factory_repo_relpath() {
+  local repo_root="$1"
+  local input_path="$2"
+  local rel
+  if ! rel="$(realpath -m --relative-to="$repo_root" "$input_path" 2>/dev/null)"; then
+    echo "Error: Could not resolve path '${input_path}' relative to '${repo_root}'." >&2
+    return 1
+  fi
+  if [[ -z "$rel" || "$rel" == "." || "$rel" == ".." || "$rel" == ../* ]]; then
+    echo "Error: Path '${input_path}' is outside repository '${repo_root}'." >&2
+    return 1
+  fi
+  printf '%s\n' "$rel"
+}
+
 factory_extract_verdict() {
   local log_file="$1"
   sed 's/[*`\r]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' "$log_file" \
-    | awk -F': *' '/^VERDICT:/ {v=$2} END {print v}'
+    | awk '
+        NF > 0 { last = $0 }
+        END {
+          if (last ~ /^VERDICT:[[:space:]]*/) {
+            sub(/^VERDICT:[[:space:]]*/, "", last)
+            print last
+          }
+        }
+      '
 }
