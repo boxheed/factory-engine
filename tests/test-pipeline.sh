@@ -180,6 +180,7 @@ chmod +x "${STUB_DIR}/agy"
 export PATH="${ENGINE_ROOT}/bin:${STUB_DIR}:${PATH}"
 export FACTORY_HOME="${ENGINE_ROOT}"
 export FACTORY_HOOKS_DIR="${ENGINE_ROOT}/githooks"
+export FACTORY_ISOLATE_UID="0"
 
 make_sample_project() {
   local dir="$1"

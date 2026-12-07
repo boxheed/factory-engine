@@ -65,10 +65,11 @@ if [[ ! -f "$TRAILERS_FILE" ]]; then
   exit 1
 fi
 
+WORKTREE_SHA="$(factory_guard_git -C "$WORKTREE_DIR" rev-parse --short HEAD)"
 BRANCH_SHA="$(factory_guard_git rev-parse --short "$BRANCH_NAME")"
 VERIFIED_SHA="$(awk -F': *' '/^Verified-Commit:/ {print $2}' "$TRAILERS_FILE" || true)"
-if [[ "$BRANCH_SHA" != "$VERIFIED_SHA" ]]; then
-  echo "Error: ${BRANCH_NAME} (${BRANCH_SHA}) has changed since last verified run (${VERIFIED_SHA:-none})." >&2
+if [[ "$WORKTREE_SHA" != "$VERIFIED_SHA" || "$BRANCH_SHA" != "$VERIFIED_SHA" ]]; then
+  echo "Error: ${BRANCH_NAME} (${WORKTREE_SHA}/${BRANCH_SHA}) has changed since last verified run (${VERIFIED_SHA:-none})." >&2
   echo "Re-run run-wo.sh ${WO_FILE} before shipping." >&2
   exit 1
 fi
@@ -253,8 +254,14 @@ if [[ -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" && -d "$LOG_DIR" ]]; 
   done
 fi
 
-echo "=== Cleaning up worktree, branch, and run logs ==="
-"$_FACTORY_GIT_BIN" worktree remove "$WORKTREE_DIR"
+echo "=== Cleaning up isolated clone, branch, and run logs ==="
+if [[ -f "${WORKTREE_DIR}/.git" ]]; then
+  "$_FACTORY_GIT_BIN" worktree remove "$WORKTREE_DIR"
+elif [[ -d "${WORKTREE_DIR}/.git" ]]; then
+  factory_cleanup_stage_dir "$WORKTREE_DIR"
+  find "$WORKTREE_DIR" ! -type l -user "$(id -un)" -exec chmod u+rwX {} + 2>/dev/null || true
+  rm -rf "$WORKTREE_DIR"
+fi
 "$_FACTORY_GIT_BIN" branch -d "$BRANCH_NAME"
 if [[ "$SHIP_LOCK_OPEN" == true ]]; then
   exec 9>&-
@@ -267,6 +274,11 @@ if [[ -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" ]]; then
   BUNDLE_PATH="${FACTORY_OUTBOX_DIR}/${WO_SLUG}.bundle"
   git bundle create "$BUNDLE_PATH" "$DEFAULT_BRANCH" >/dev/null
   echo "=== Exported verified bundle: ${BUNDLE_PATH} ==="
+fi
+
+# Ensure /outbox stays orchestrator-private when created/populated
+if [[ -d "$FACTORY_OUTBOX_DIR" && -O "$FACTORY_OUTBOX_DIR" ]]; then
+  chmod 0700 "$FACTORY_OUTBOX_DIR" 2>/dev/null || true
 fi
 
 # Legacy read-write /repo sync (safe no-op in read-only /repo mode)

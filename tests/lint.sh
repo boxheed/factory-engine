@@ -14,7 +14,8 @@ for pattern in \
   "${ENGINE_ROOT}/lib/"*.sh \
   "${ENGINE_ROOT}/githooks/"* \
   "${ENGINE_ROOT}/tests/"*.sh \
-  "${ENGINE_ROOT}/.devcontainer/install_packages"; do
+  "${ENGINE_ROOT}/.devcontainer/install_packages" \
+  "${ENGINE_ROOT}/.devcontainer/run-stage"; do
   if [[ -f "$pattern" ]]; then
     SHELL_FILES+=("$pattern")
   fi

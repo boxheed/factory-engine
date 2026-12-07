@@ -28,9 +28,11 @@ TRAILERS_FILE="${LOG_DIR}/trailers.txt"
 
 factory_validate_models "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"
 
-echo "=== [Setup] Ensuring hooks and isolated worktree: ${WORKTREE_DIR} (${BRANCH_NAME}) ==="
+echo "=== [Setup] Ensuring hooks and isolated clone: ${WORKTREE_DIR} (${BRANCH_NAME}) ==="
 factory_enforce_hooks_path
-mkdir -p "${REPO_ROOT}/.worktrees" "$LOG_DIR"
+mkdir -p "${REPO_ROOT}/.worktrees" "${REPO_ROOT}/.worktrees/.logs" "$LOG_DIR"
+chmod 0755 "${REPO_ROOT}/.worktrees"
+chmod 0700 "${REPO_ROOT}/.worktrees/.logs" "$LOG_DIR"
 
 if command -v flock >/dev/null 2>&1; then
   exec 9>"${LOG_DIR}/.lock"
@@ -46,10 +48,21 @@ fi
 rm -f "$TRAILERS_FILE"
 trap 'rc=$?; if (( rc != 0 )); then rm -f "$TRAILERS_FILE"; fi' EXIT
 if [[ ! -d "$WORKTREE_DIR" ]]; then
+  "$_FACTORY_GIT_BIN" clone --quiet --local --no-hardlinks "$REPO_ROOT" "$WORKTREE_DIR"
+  "$_FACTORY_GIT_BIN" -C "$WORKTREE_DIR" config core.sharedRepository group
+  "$_FACTORY_GIT_BIN" -C "$WORKTREE_DIR" config core.logAllRefUpdates false
+  rm -rf "${WORKTREE_DIR}/.git/logs"
+  "$_FACTORY_GIT_BIN" -C "$WORKTREE_DIR" config core.hooksPath "$HOOKS_DIR"
+  for cfg_key in user.name user.email commit.gpgsign; do
+    cfg_val="$("$_FACTORY_GIT_BIN" -C "$REPO_ROOT" config --get "$cfg_key" 2>/dev/null || true)"
+    if [[ -n "$cfg_val" ]]; then
+      "$_FACTORY_GIT_BIN" -C "$WORKTREE_DIR" config "$cfg_key" "$cfg_val"
+    fi
+  done
   if factory_guard_git show-ref --verify --quiet "refs/heads/${BRANCH_NAME}"; then
-    "$_FACTORY_GIT_BIN" worktree add "$WORKTREE_DIR" "$BRANCH_NAME"
+    "$_FACTORY_GIT_BIN" -C "$WORKTREE_DIR" checkout --quiet -b "$BRANCH_NAME" "origin/${BRANCH_NAME}"
   else
-    "$_FACTORY_GIT_BIN" worktree add "$WORKTREE_DIR" -b "$BRANCH_NAME"
+    "$_FACTORY_GIT_BIN" -C "$WORKTREE_DIR" checkout --quiet -b "$BRANCH_NAME"
   fi
 fi
 
@@ -57,9 +70,16 @@ fi
   cd "$WORKTREE_DIR"
   factory_enforce_hooks_path
 
+  STAGE_BUILD_RETRY_DIR=""
+  STAGE_QA_RETRY_DIR=""
+  cleanup_retry_dirs() {
+    rm -rf "${STAGE_BUILD_RETRY_DIR:-}" "${STAGE_QA_RETRY_DIR:-}"
+  }
+  trap cleanup_retry_dirs EXIT
+
   if [[ ! -f "$WO_FILE" ]]; then
     echo "Error: ${WO_FILE} is not present in ${WORKTREE_DIR}." >&2
-    echo "Commit the approved Work Order before running this script so the worktree can see it." >&2
+    echo "Commit the approved Work Order before running this script so the clone can see it." >&2
     exit 1
   fi
 
@@ -83,12 +103,33 @@ fi
     if [[ -f "${LOG_DIR}/review.log" ]]; then
       mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
     fi
+
+    QA_PREV_READ_PATH="${LOG_DIR}/qa.prev.log"
+    REVIEW_PREV_READ_PATH="${LOG_DIR}/review.prev.log"
+    if factory_uid_isolation_enabled && [[ -f "${LOG_DIR}/qa.prev.log" || -f "${LOG_DIR}/review.prev.log" ]]; then
+      STAGE_BUILD_RETRY_DIR="$(mktemp -d /tmp/factory-retry-build-XXXXXX)"
+      chgrp factory-build "$STAGE_BUILD_RETRY_DIR"
+      chmod 0750 "$STAGE_BUILD_RETRY_DIR"
+      if [[ -f "${LOG_DIR}/qa.prev.log" ]]; then
+        cp "${LOG_DIR}/qa.prev.log" "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+        chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+        chmod 0640 "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+        QA_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+      fi
+      if [[ -f "${LOG_DIR}/review.prev.log" ]]; then
+        cp "${LOG_DIR}/review.prev.log" "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+        chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+        chmod 0640 "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+        REVIEW_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+      fi
+    fi
+
     EXTRA_CONTEXT=""
     if [[ -f "${LOG_DIR}/qa.prev.log" ]]; then
-      EXTRA_CONTEXT+=" Previous QA output is at ${LOG_DIR}/qa.prev.log."
+      EXTRA_CONTEXT+=" Previous QA output is at ${QA_PREV_READ_PATH}."
     fi
     if [[ -f "${LOG_DIR}/review.prev.log" ]]; then
-      EXTRA_CONTEXT+=" Previous Review output is at ${LOG_DIR}/review.prev.log."
+      EXTRA_CONTEXT+=" Previous Review output is at ${REVIEW_PREV_READ_PATH}."
     fi
     if [[ -n "$EXTRA_CONTEXT" ]]; then
       BUILD_PROMPT="${BUILD_PROMPT}${EXTRA_CONTEXT} Read the previous failure logs and resolve all reported defects."
@@ -124,7 +165,17 @@ fi
   T0="$(date +%s)"
   QA_PROMPT="Follow ${FACTORY_HOME}/skills/factory-qa/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: PASS' or 'VERDICT: FAIL'."
   if (( ATTEMPTS > 1 )) && [[ -f "${LOG_DIR}/review.prev.log" ]]; then
-    QA_PROMPT="${QA_PROMPT} Previous Review output is at ${LOG_DIR}/review.prev.log; address any QA or acceptance-test findings noted there."
+    QA_REVIEW_PREV_PATH="${LOG_DIR}/review.prev.log"
+    if factory_uid_isolation_enabled; then
+      STAGE_QA_RETRY_DIR="$(mktemp -d /tmp/factory-retry-qa-XXXXXX)"
+      chgrp factory-qa "$STAGE_QA_RETRY_DIR"
+      chmod 0750 "$STAGE_QA_RETRY_DIR"
+      cp "${LOG_DIR}/review.prev.log" "${STAGE_QA_RETRY_DIR}/review.prev.log"
+      chgrp factory-qa "${STAGE_QA_RETRY_DIR}/review.prev.log"
+      chmod 0640 "${STAGE_QA_RETRY_DIR}/review.prev.log"
+      QA_REVIEW_PREV_PATH="${STAGE_QA_RETRY_DIR}/review.prev.log"
+    fi
+    QA_PROMPT="${QA_PROMPT} Previous Review output is at ${QA_REVIEW_PREV_PATH}; address any QA or acceptance-test findings noted there."
   fi
   GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
   factory_run_role qa "$QA_MODEL" "$QA_PROMPT" "${LOG_DIR}/qa.log"
@@ -183,6 +234,9 @@ Stage-Durations: build=${BUILD_ELAPSED} verify=${VERIFY_ELAPSED} qa=${QA_ELAPSED
 Factory-Timestamp: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 EOF
 )
+
+# Publish verified branch back to the main repository clone so ship-wo.sh can inspect and merge it
+"$_FACTORY_GIT_BIN" -C "$REPO_ROOT" fetch --quiet --force "$WORKTREE_DIR" "refs/heads/${BRANCH_NAME}:refs/heads/${BRANCH_NAME}"
 
 echo "=== DONE: ${BRANCH_NAME} passed Build, Verify, QA, and Review ==="
 echo "Next step:"

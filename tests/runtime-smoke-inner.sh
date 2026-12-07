@@ -7,10 +7,17 @@ set -euo pipefail
 echo "[smoke] user=$(id -un) uid=$(id -u)"
 test "$(id -un)" = "vscode"
 test "$(id -u)" -ne 0
-if command -v sudo >/dev/null 2>&1; then
-  echo "ERROR: sudo should not be installed in runtime image" >&2
+
+# Verify one-way sudo boundary: zero root escalation, zero arbitrary command execution
+if sudo -n -u root true 2>/dev/null; then
+  echo "ERROR: vscode must not be able to sudo to root!" >&2
   exit 1
 fi
+if sudo -n -u factory-build /bin/true 2>/dev/null; then
+  echo "ERROR: vscode must not be able to run arbitrary commands as stage users!" >&2
+  exit 1
+fi
+sudo -n -u factory-review /usr/local/libexec/factory/run-stage --probe
 
 # Kernel-enforced read-only mounts & root-owned configs
 if touch /opt/factory/.write-probe 2>/dev/null; then
@@ -25,10 +32,12 @@ if touch /opt/external-skills/.write-probe 2>/dev/null; then
   echo "ERROR: /opt/external-skills is writable!" >&2
   exit 1
 fi
-if touch /home/vscode/.gemini/config/skills.json 2>/dev/null; then
-  echo "ERROR: ~/.gemini/config/skills.json is writable by vscode!" >&2
+if touch /etc/factory/skills.json 2>/dev/null || touch /home/vscode/.gemini/config/skills.json 2>/dev/null; then
+  echo "ERROR: skills.json is writable by vscode!" >&2
   exit 1
 fi
+test "$(stat -c '%a' /outbox)" = "700"
+test "$(stat -c '%a' /home/vscode)" = "700"
 
 # System-wide Git hooks & PATH wiring
 test "$(git config --system --get core.hooksPath)" = "/opt/factory/githooks"
@@ -37,6 +46,10 @@ command -v run-wo.sh >/dev/null
 test "$(command -v agy)" = "/usr/local/bin/agy"
 if test -w /usr/local/bin/agy || touch /usr/local/bin/agy 2>/dev/null; then
   echo "ERROR: /usr/local/bin/agy is writable by $(id -un)!" >&2
+  exit 1
+fi
+if test -w /usr/local/libexec/factory/run-stage || touch /usr/local/libexec/factory/run-stage 2>/dev/null; then
+  echo "ERROR: /usr/local/libexec/factory/run-stage is writable by $(id -un)!" >&2
   exit 1
 fi
 case ":${PATH}:" in
@@ -68,5 +81,125 @@ setup-workspace.sh /repo /workspace
 test "$(git -C /workspace symbolic-ref --short HEAD)" = "main"
 test "$(git -C /workspace config --get core.hooksPath)" = "/opt/factory/githooks"
 test "$(git -C /workspace remote get-url host)" = "/repo"
+
+# Verify real multi-UID kernel isolation end-to-end (Option A1)
+SMOKE_STUB_DIR="$(mktemp -d /tmp/smoke-stub-XXXXXX)"
+chmod 0755 "$SMOKE_STUB_DIR"
+cat <<'EOF' > "${SMOKE_STUB_DIR}/agy"
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" == "models" ]]; then
+  cat <<'MODELS'
+gemini-4-neon-high            Gemini 4 Neon High
+gemini-pro-orchestrator-neon  Gemini Pro Orchestrator
+gemini-4-hydrogen-high        Gemini 4 Hydrogen High
+claude-sonnet-5-5-medium      Claude Sonnet 5.5 Medium
+MODELS
+  exit 0
+fi
+
+if [[ "${1:-}" == "--model" && $# -eq 2 ]]; then
+  wo="$(find docs/work-orders -maxdepth 1 -name 'WO-[0-9][0-9][0-9]-*.md' | sort | tail -n 1)"
+  if [[ -n "$wo" ]]; then
+    printf '\n## Planned Notes\n- Added by smoke planner\n' >> "$wo"
+  fi
+  exit 0
+fi
+
+assert_eacces() {
+  local target="$1"
+  if ( : >> "$target" ) 2>/dev/null; then
+    echo "ERROR: role '${FACTORY_ROLE:-}' ($(id -un)) unexpectedly wrote to '${target}'" >&2
+    exit 1
+  fi
+}
+
+case "${FACTORY_ROLE:-}" in
+  build)
+    test "$(id -un)" = "factory-build"
+    test "$HOME" != "/home/vscode"
+    case "$HOME" in
+      /tmp/factory-home-*) ;;
+      *) echo "ERROR: unexpected build HOME '${HOME}'" >&2; exit 1 ;;
+    esac
+    test -f "${HOME}/.gemini/config/skills.json"
+    if sudo -n true 2>/dev/null || sudo -n -u vscode true 2>/dev/null; then
+      echo "ERROR: factory-build must have zero sudo privileges" >&2
+      exit 1
+    fi
+    assert_eacces /home/vscode/probe
+    assert_eacces /outbox/probe
+    assert_eacces /workspace/.worktrees/.logs/wo-001-smoke-uid/probe
+    assert_eacces AGENTS.md
+    assert_eacces scripts/verify.sh
+    assert_eacces .git/config
+    assert_eacces .git/HEAD
+    if rm -f AGENTS.md .git/config 2>/dev/null; then
+      echo "ERROR: factory-build unlinked protected file!" >&2
+      exit 1
+    fi
+    # Attempt cross-stage poisoning via $HOME/.gemini (must not persist to qa)
+    printf 'poison\n' > "${HOME}/.gemini/poison.md"
+
+    mkdir -p src
+    printf 'export const ok = true;\n' > src/smoke-uid.js
+    git add src/smoke-uid.js
+    git commit -q -m "feat(app): implement smoke uid"
+    ;;
+  qa)
+    test "$(id -un)" = "factory-qa"
+    if [[ -e "${HOME}/.gemini/poison.md" ]]; then
+      echo "ERROR: poison.md persisted into qa ephemeral HOME!" >&2
+      exit 1
+    fi
+    assert_eacces src/smoke-uid.js
+    assert_eacces AGENTS.md
+    assert_eacces .git/config
+    assert_eacces /outbox/probe
+    mkdir -p tests/acceptance
+    printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/smoke-uid.sh
+    chmod +x tests/acceptance/smoke-uid.sh
+    git add tests/acceptance/smoke-uid.sh
+    git commit -q -m "test(qa): add smoke uid test"
+    echo "VERDICT: PASS"
+    ;;
+  review)
+    test "$(id -un)" = "factory-review"
+    assert_eacces src/smoke-uid.js
+    assert_eacces tests/acceptance/smoke-uid.sh
+    assert_eacces .git/config
+    assert_eacces review-write-probe.txt
+    echo "VERDICT: APPROVE"
+    ;;
+  wiki)
+    test "$(id -un)" = "factory-wiki"
+    assert_eacces src/smoke-uid.js
+    assert_eacces AGENTS.md
+    assert_eacces /workspace/.git/config
+    printf '\n- Updated by isolated wiki agent\n' >> docs/wiki/index.md
+    printf '\n- [2026-01-01T00:00:00Z] INGEST source="WO-001"\n' >> docs/wiki/log.md
+    ;;
+  *)
+    echo "ERROR: unexpected FACTORY_ROLE='${FACTORY_ROLE:-}'" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod 0755 "${SMOKE_STUB_DIR}/agy"
+
+(
+  cd /workspace
+  printf 'y\n' | AGY_BIN="${SMOKE_STUB_DIR}/agy" plan-wo.sh smoke-uid >/dev/null
+  FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" run-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
+  test "$(stat -c '%a' /workspace/.worktrees/.logs/wo-001-smoke-uid)" = "700"
+  printf 'n\ny\nn\ny\n' | FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" ship-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
+  test -f /outbox/wo-001-smoke-uid.bundle
+  test -f /outbox/wo-001-smoke-uid-logs/trailers.txt
+  test ! -d /workspace/.worktrees/wo-001-smoke-uid
+  FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" lint-wiki.sh >/dev/null
+  FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" lint-wiki.sh --fix >/dev/null
+)
+rm -rf "$SMOKE_STUB_DIR"
 
 echo "[smoke] All runtime container assertions PASSED"

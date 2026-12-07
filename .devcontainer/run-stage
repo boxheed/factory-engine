@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# Root-owned stage runner executed via one-way sudo from the orchestrator user
+# (vscode) as factory-build, factory-qa, factory-review, or factory-wiki.
+#
+# Modes:
+#   run-stage --probe
+#   run-stage --cleanup --workdir <dir>
+#   run-stage --role <role> --model <model> --workdir <dir> --handoff <dir> \
+#             --prompt-file <file> --agy-bin <bin> [options...]
+
+set -euo pipefail
+
+mode="run"
+role=""
+model=""
+workdir=""
+handoff=""
+prompt_file=""
+author_name=""
+author_email=""
+agy_bin=""
+agy_flags=""
+stage_timeout=""
+kill_grace="30s"
+wiki_dir=""
+extra_protected=""
+index_file=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --probe)
+      mode="probe"
+      shift
+      ;;
+    --cleanup)
+      mode="cleanup"
+      shift
+      ;;
+    --role)
+      role="$2"
+      shift 2
+      ;;
+    --model)
+      model="$2"
+      shift 2
+      ;;
+    --workdir)
+      workdir="$2"
+      shift 2
+      ;;
+    --handoff)
+      handoff="$2"
+      shift 2
+      ;;
+    --prompt-file)
+      prompt_file="$2"
+      shift 2
+      ;;
+    --author-name)
+      author_name="$2"
+      shift 2
+      ;;
+    --author-email)
+      author_email="$2"
+      shift 2
+      ;;
+    --agy-bin)
+      agy_bin="$2"
+      shift 2
+      ;;
+    --agy-flags)
+      agy_flags="$2"
+      shift 2
+      ;;
+    --timeout)
+      stage_timeout="$2"
+      shift 2
+      ;;
+    --kill-grace)
+      kill_grace="$2"
+      shift 2
+      ;;
+    --wiki-dir)
+      wiki_dir="$2"
+      shift 2
+      ;;
+    --extra-protected)
+      extra_protected="$2"
+      shift 2
+      ;;
+    --index-file)
+      index_file="$2"
+      shift 2
+      ;;
+    *)
+      echo "[run-stage] ERROR: Unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "$mode" == "probe" ]]; then
+  exit 0
+fi
+
+if [[ "$mode" == "cleanup" ]]; then
+  if [[ -z "$workdir" || ! -d "$workdir" ]]; then
+    echo "[run-stage] ERROR: --cleanup requires an existing --workdir." >&2
+    exit 2
+  fi
+  case "$workdir" in
+    /workspace|/workspace/*|/tmp/*)
+      ;;
+    *)
+      echo "[run-stage] ERROR: Refusing cleanup outside /workspace or /tmp: ${workdir}" >&2
+      exit 2
+      ;;
+  esac
+  # Ensure files/dirs created by this stage user are group-readable/writable and
+  # never world-writable (defeating adversarial chmod 000 or chmod 777).
+  me="$(id -un)"
+  find "$workdir" ! -type l -user "$me" -exec chmod u+rwX,g+rwX,o-w {} + 2>/dev/null || true
+  exit 0
+fi
+
+if [[ -z "$role" || -z "$model" || -z "$workdir" || -z "$handoff" || -z "$prompt_file" || -z "$agy_bin" ]]; then
+  echo "[run-stage] ERROR: Missing required stage arguments." >&2
+  exit 2
+fi
+
+case "$role" in
+  build|qa|review|wiki)
+    expected_user="factory-${role}"
+    if [[ "$(id -un)" != "$expected_user" ]]; then
+      echo "[run-stage] ERROR: Role '${role}' must run as '${expected_user}', got '$(id -un)'." >&2
+      exit 2
+    fi
+    ;;
+  *)
+    echo "[run-stage] ERROR: Unsupported role '${role}'." >&2
+    exit 2
+    ;;
+esac
+
+if [[ ! -d "$workdir" ]]; then
+  echo "[run-stage] ERROR: Workdir not found: ${workdir}" >&2
+  exit 2
+fi
+
+if [[ ! -f "$prompt_file" ]]; then
+  echo "[run-stage] ERROR: Prompt file not found: ${prompt_file}" >&2
+  exit 2
+fi
+
+umask 0002
+export PATH="/opt/factory/bin:/usr/local/bin:/usr/bin:/bin"
+
+STAGE_HOME="$(mktemp -d /tmp/factory-home-XXXXXX)"
+chmod 0700 "$STAGE_HOME"
+cleanup_stage_home() {
+  chmod -R u+rwX "$STAGE_HOME" 2>/dev/null || true
+  rm -rf "$STAGE_HOME"
+}
+trap cleanup_stage_home EXIT
+
+# Wire root-owned skills registry into the ephemeral stage HOME
+if [[ -f /etc/factory/skills.json ]]; then
+  mkdir -p "${STAGE_HOME}/.gemini/config"
+  chmod 0755 "${STAGE_HOME}/.gemini/config"
+  ln -s /etc/factory/skills.json "${STAGE_HOME}/.gemini/config/skills.json"
+fi
+
+# Copy allowlisted interactive auth state from handoff (never rules/skills/hooks)
+if [[ -d "${handoff}/auth" ]]; then
+  while IFS= read -r -d '' item; do
+    rel="${item#"${handoff}/auth/"}"
+    if [[ -d "$item" ]]; then
+      mkdir -p "${STAGE_HOME}/${rel}"
+      chmod 0700 "${STAGE_HOME}/${rel}"
+    elif [[ -f "$item" ]]; then
+      mkdir -p "$(dirname "${STAGE_HOME}/${rel}")"
+      cp "$item" "${STAGE_HOME}/${rel}"
+      chmod 0600 "${STAGE_HOME}/${rel}"
+    fi
+  done < <(find "${handoff}/auth" -mindepth 1 ! -type l -print0)
+fi
+
+# Minimal ephemeral gitconfig trusting only the stage workdir
+printf '[safe]\n\tdirectory = %s\n' "$workdir" > "${STAGE_HOME}/.gitconfig"
+chmod 0600 "${STAGE_HOME}/.gitconfig"
+
+cd "$workdir" || exit 1
+
+export HOME="$STAGE_HOME"
+export FACTORY_ROLE="$role"
+if [[ -n "$author_name" ]]; then
+  export GIT_AUTHOR_NAME="$author_name"
+  export GIT_COMMITTER_NAME="$author_name"
+fi
+if [[ -n "$author_email" ]]; then
+  export GIT_AUTHOR_EMAIL="$author_email"
+  export GIT_COMMITTER_EMAIL="$author_email"
+fi
+if [[ -n "$wiki_dir" ]]; then
+  export WIKI_DIR="$wiki_dir"
+fi
+if [[ -n "$extra_protected" ]]; then
+  export FACTORY_EXTRA_PROTECTED_PATHS="$extra_protected"
+fi
+if [[ -n "$index_file" ]]; then
+  export GIT_INDEX_FILE="$index_file"
+else
+  unset GIT_INDEX_FILE 2>/dev/null || true
+fi
+
+prompt="$(cat "$prompt_file")"
+declare -a extra_flags=()
+if [[ -n "$agy_flags" ]]; then
+  read -r -a extra_flags <<< "$agy_flags"
+fi
+declare -a cmd=("$agy_bin" --model "$model" "${extra_flags[@]}" -p "$prompt")
+
+if [[ -z "$stage_timeout" || "$stage_timeout" == "0" ]]; then
+  "${cmd[@]}"
+  exit $?
+fi
+
+TIMEOUT_BIN="/usr/bin/timeout"
+if [[ ! -x "$TIMEOUT_BIN" ]]; then
+  TIMEOUT_BIN="$(command -v timeout 2>/dev/null || true)"
+fi
+if [[ -z "$TIMEOUT_BIN" || ! -x "$TIMEOUT_BIN" ]]; then
+  echo "WARNING: 'timeout' not found; running agent without FACTORY_STAGE_TIMEOUT=${stage_timeout}." >&2
+  "${cmd[@]}"
+  exit $?
+fi
+
+rc=0
+"$TIMEOUT_BIN" --kill-after="$kill_grace" "$stage_timeout" "${cmd[@]}" || rc=$?
+if (( rc == 124 || rc == 137 )); then
+  echo "TIMEOUT: agent '${model}' (FACTORY_ROLE=${role}) exceeded FACTORY_STAGE_TIMEOUT=${stage_timeout}." >&2
+fi
+exit "$rc"

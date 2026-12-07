@@ -15,6 +15,11 @@ FACTORY_OUTBOX_DIR="${FACTORY_OUTBOX_DIR:-/outbox}"
 AGY_BIN="${AGY_BIN:-agy}"
 AGY_FLAGS="${AGY_FLAGS:-}"
 
+# Per-stage UID isolation (Option A1): auto | 1 | 0
+FACTORY_ISOLATE_UID="${FACTORY_ISOLATE_UID:-auto}"
+FACTORY_RUN_STAGE_BIN="${FACTORY_RUN_STAGE_BIN:-/usr/local/libexec/factory/run-stage}"
+FACTORY_AUTH_COPY_PATHS="${FACTORY_AUTH_COPY_PATHS:-.gemini/antigravity-cli:.gemini/oauth_creds.json:.gemini/google_accounts.json:.config/antigravity}"
+
 # Default models per role (run `agy models` to verify exact IDs for your plan).
 PLAN_MODEL="${PLAN_MODEL:-gemini-4-neon-high}"
 BUILD_MODEL="${BUILD_MODEL:-gemini-pro-orchestrator-neon}"
@@ -224,40 +229,376 @@ factory_run_agent() {
   return "$rc"
 }
 
+factory_uid_isolation_enabled() {
+  case "$FACTORY_ISOLATE_UID" in
+    0|false|no)
+      return 1
+      ;;
+    1|true|yes)
+      if [[ -x "$FACTORY_RUN_STAGE_BIN" ]] && command -v sudo >/dev/null 2>&1 \
+        && sudo -n -u factory-review "$FACTORY_RUN_STAGE_BIN" --probe >/dev/null 2>&1; then
+        return 0
+      fi
+      echo "ERROR: FACTORY_ISOLATE_UID=${FACTORY_ISOLATE_UID} requested, but '${FACTORY_RUN_STAGE_BIN}' is not runnable via sudo." >&2
+      exit 1
+      ;;
+    auto)
+      if [[ -x "$FACTORY_RUN_STAGE_BIN" ]] && command -v sudo >/dev/null 2>&1 \
+        && sudo -n -u factory-review "$FACTORY_RUN_STAGE_BIN" --probe >/dev/null 2>&1; then
+        return 0
+      fi
+      return 1
+      ;;
+    *)
+      echo "ERROR: Invalid FACTORY_ISOLATE_UID='${FACTORY_ISOLATE_UID}' (expected auto, 1, or 0)." >&2
+      exit 1
+      ;;
+  esac
+}
+
+factory_stage_user_for_role() {
+  case "$1" in
+    build|qa|review|wiki)
+      printf 'factory-%s\n' "$1"
+      ;;
+    *)
+      echo "Error: Unknown factory role '${1}'." >&2
+      return 1
+      ;;
+  esac
+}
+
+factory_cleanup_stage_dir() {
+  local dir="$1"
+  shift
+  factory_uid_isolation_enabled || return 0
+  [[ -d "$dir" ]] || return 0
+  local abs_dir
+  abs_dir="$(cd "$dir" && pwd)"
+  local -a roles=("$@")
+  if (( ${#roles[@]} == 0 )); then
+    roles=(build qa wiki)
+  fi
+  local r stage_user
+  for r in "${roles[@]}"; do
+    stage_user="$(factory_stage_user_for_role "$r")"
+    sudo -n -u "$stage_user" "$FACTORY_RUN_STAGE_BIN" --cleanup --workdir "$abs_dir" >/dev/null 2>&1 || true
+  done
+}
+
+factory_prepare_clone_git_perms() {
+  local clone_dir="$1"
+  local role="$2"
+  local stage_user owner
+  stage_user="$(factory_stage_user_for_role "$role")" || return 1
+  owner="$(id -un)"
+  local git_dir="${clone_dir}/.git"
+  [[ -d "$git_dir" ]] || return 0
+
+  # Keep immutable git control files owned by orchestrator and non-writable to stages
+  local f
+  for f in "${git_dir}/config" "${git_dir}/HEAD" "${git_dir}/packed-refs"; do
+    if [[ -f "$f" && ! -L "$f" ]]; then
+      chgrp "$owner" "$f" 2>/dev/null || true
+      chmod 0644 "$f" 2>/dev/null || true
+    fi
+  done
+  if [[ -d "${git_dir}/hooks" && ! -L "${git_dir}/hooks" ]]; then
+    find "${git_dir}/hooks" ! -type l -user "$owner" -exec chgrp "$owner" {} + 2>/dev/null || true
+    find "${git_dir}/hooks" ! -type l -user "$owner" -type d -exec chmod 0555 {} + 2>/dev/null || true
+    find "${git_dir}/hooks" ! -type l -user "$owner" -type f -exec chmod 0444 {} + 2>/dev/null || true
+  fi
+
+  if [[ "$role" == "review" || "$role" == "wiki" ]]; then
+    find "$git_dir" ! -type l -user "$owner" -exec chgrp "$owner" {} + 2>/dev/null || true
+    find "$git_dir" ! -type l -user "$owner" -exec chmod g-w,o-w {} + 2>/dev/null || true
+    return 0
+  fi
+
+  # Sticky .git/ lets build/qa create COMMIT_EDITMSG and objects without being able
+  # to unlink or replace config, HEAD, hooks, or the main index file.
+  chgrp factory-agents "$git_dir"
+  chmod 1775 "$git_dir"
+
+  if [[ -d "${git_dir}/objects" ]]; then
+    find "${git_dir}/objects" ! -type l -user "$owner" -exec chgrp factory-agents {} +
+    find "${git_dir}/objects" ! -type l -user "$owner" -type d -exec chmod 2775 {} +
+    find "${git_dir}/objects" ! -type l -user "$owner" -type f -exec chmod u+rw,g+rw,o-w {} +
+  fi
+
+  mkdir -p "${git_dir}/refs/heads/feat"
+  chgrp "$owner" "${git_dir}/refs" "${git_dir}/refs/heads"
+  chmod 0755 "${git_dir}/refs" "${git_dir}/refs/heads"
+  chgrp "$stage_user" "${git_dir}/refs/heads/feat"
+  chmod 2775 "${git_dir}/refs/heads/feat"
+
+  local ref_file tmp_ref
+  for ref_file in "${git_dir}/refs/heads/feat/"*; do
+    [[ -f "$ref_file" && ! -L "$ref_file" ]] || continue
+    tmp_ref="$(mktemp "${ref_file}.tmp.XXXXXX")"
+    cat "$ref_file" > "$tmp_ref"
+    rm -f "$ref_file"
+    mv "$tmp_ref" "$ref_file"
+    chgrp "$stage_user" "$ref_file"
+    chmod 0664 "$ref_file"
+  done
+
+  rm -rf "${git_dir}/logs" "${git_dir}/COMMIT_EDITMSG"
+  mkdir -p "${git_dir}/stage-index"
+  cp -f "${git_dir}/index" "${git_dir}/stage-index/index"
+  chgrp -R "$stage_user" "${git_dir}/stage-index"
+  chmod 2775 "${git_dir}/stage-index"
+  chmod 0664 "${git_dir}/stage-index/index"
+}
+
+factory_sync_clone_index() {
+  local clone_dir="$1"
+  local git_dir="${clone_dir}/.git"
+  if [[ -f "${git_dir}/stage-index/index" ]]; then
+    cp -f "${git_dir}/stage-index/index" "${git_dir}/index"
+    chmod 0644 "${git_dir}/index"
+  fi
+  rm -rf "${git_dir}/stage-index" "${git_dir}/COMMIT_EDITMSG"
+}
+
+factory_prepare_stage_perms() {
+  local target_dir="$1"
+  local role="$2"
+  local stage_user owner
+  stage_user="$(factory_stage_user_for_role "$role")" || return 1
+  owner="$(id -un)"
+
+  factory_cleanup_stage_dir "$target_dir" build qa wiki
+
+  case "$role" in
+    build)
+      # Grant factory-build write access to orchestrator-owned worktree files outside .git
+      chgrp "$stage_user" "$target_dir"
+      chmod 2775 "$target_dir"
+      find "$target_dir" -mindepth 1 \( -path "${target_dir}/.git" -prune \) -o \( ! -type l -user "$owner" -exec chgrp "$stage_user" {} + \)
+      find "$target_dir" -mindepth 1 \( -path "${target_dir}/.git" -prune \) -o \( ! -type l -user "$owner" -type d -exec chmod 2775 {} + \)
+      find "$target_dir" -mindepth 1 \( -path "${target_dir}/.git" -prune \) -o \( ! -type l -user "$owner" -type f -exec chmod u+rw,g+rw,o-w {} + \)
+
+      # Lock every existing protected path to orchestrator-only writes and stick their parent dirs
+      local p protected_target anc anc_dir
+      for p in "${FACTORY_PROTECTED_PATHS[@]}"; do
+        p="${p%/}"
+        [[ -n "$p" && "$p" != /* ]] || continue
+        protected_target="${target_dir}/${p}"
+        if [[ -e "$protected_target" && ! -L "$protected_target" ]]; then
+          find "$protected_target" ! -type l -user "$owner" -exec chgrp "$owner" {} +
+          find "$protected_target" ! -type l -user "$owner" -exec chmod g-w,o-w {} +
+          anc="$(dirname "$p")"
+          while true; do
+            if [[ "$anc" == "." ]]; then
+              anc_dir="$target_dir"
+            else
+              anc_dir="${target_dir}/${anc}"
+            fi
+            if [[ -d "$anc_dir" && ! -L "$anc_dir" && -O "$anc_dir" ]]; then
+              chgrp "$stage_user" "$anc_dir"
+              chmod 1775 "$anc_dir"
+            fi
+            [[ "$anc" == "." ]] && break
+            anc="$(dirname "$anc")"
+          done
+        fi
+      done
+      factory_prepare_clone_git_perms "$target_dir" "$role"
+      ;;
+    qa)
+      chgrp "$owner" "$target_dir"
+      chmod 0755 "$target_dir"
+      find "$target_dir" -mindepth 1 \( -path "${target_dir}/.git" -prune \) -o \( ! -type l -user "$owner" -exec chgrp "$owner" {} + \)
+      find "$target_dir" -mindepth 1 \( -path "${target_dir}/.git" -prune \) -o \( ! -type l -user "$owner" -exec chmod g-w,o-w {} + \)
+
+      mkdir -p "${target_dir}/tests/acceptance"
+      find "${target_dir}/tests/acceptance" ! -type l -user "$owner" -exec chgrp "$stage_user" {} +
+      find "${target_dir}/tests/acceptance" ! -type l -user "$owner" -type d -exec chmod 2775 {} +
+      find "${target_dir}/tests/acceptance" ! -type l -user "$owner" -type f -exec chmod u+rw,g+rw,o-w {} +
+      factory_prepare_clone_git_perms "$target_dir" "$role"
+      ;;
+    review)
+      chgrp "$owner" "$target_dir"
+      chmod 0755 "$target_dir"
+      find "$target_dir" -mindepth 1 \( -path "${target_dir}/.git" -prune \) -o \( ! -type l -user "$owner" -exec chgrp "$owner" {} + \)
+      find "$target_dir" -mindepth 1 \( -path "${target_dir}/.git" -prune \) -o \( ! -type l -user "$owner" -exec chmod g-w,o-w {} + \)
+      factory_prepare_clone_git_perms "$target_dir" "$role"
+      ;;
+    wiki)
+      chgrp "$owner" "$target_dir"
+      chmod 0755 "$target_dir"
+      find "$target_dir" -mindepth 1 \( -path "${target_dir}/.git" -prune \) -o \( ! -type l -user "$owner" -exec chgrp "$owner" {} + \)
+      find "$target_dir" -mindepth 1 \( -path "${target_dir}/.git" -prune \) -o \( ! -type l -user "$owner" -exec chmod g-w,o-w {} + \)
+      if [[ "$WIKI_DIR" != /* && -d "${target_dir}/${WIKI_DIR}" && ! -L "${target_dir}/${WIKI_DIR}" ]]; then
+        find "${target_dir}/${WIKI_DIR}" ! -type l -user "$owner" -exec chgrp "$stage_user" {} +
+        find "${target_dir}/${WIKI_DIR}" ! -type l -user "$owner" -type d -exec chmod 2775 {} +
+        find "${target_dir}/${WIKI_DIR}" ! -type l -user "$owner" -type f -exec chmod u+rw,g+rw,o-w {} +
+      fi
+      factory_prepare_clone_git_perms "$target_dir" "$role"
+      ;;
+  esac
+}
+
+factory_stage_prepare_handoff() {
+  local role="$1"
+  local prompt="$2"
+  shift 2
+  local stage_user
+  stage_user="$(factory_stage_user_for_role "$role")" || return 1
+
+  local handoff_dir
+  handoff_dir="$(mktemp -d /tmp/factory-handoff-XXXXXX)"
+  chgrp "$stage_user" "$handoff_dir"
+  chmod 0750 "$handoff_dir"
+
+  printf '%s' "$prompt" > "${handoff_dir}/prompt.txt"
+  chgrp "$stage_user" "${handoff_dir}/prompt.txt"
+  chmod 0640 "${handoff_dir}/prompt.txt"
+
+  if [[ -n "${HOME:-}" && -d "$HOME" && -n "${FACTORY_AUTH_COPY_PATHS:-}" ]]; then
+    local -a auth_paths=()
+    local rel src dst item item_rel
+    IFS=':' read -r -a auth_paths <<< "$FACTORY_AUTH_COPY_PATHS"
+    for rel in "${auth_paths[@]}"; do
+      rel="${rel#/}"
+      rel="${rel%/}"
+      [[ -n "$rel" ]] || continue
+      case "$rel" in
+        *..*|*skills*|*rules*|*hooks*|*plugins*|*GEMINI.md*|*AGENTS.md*)
+          continue
+          ;;
+      esac
+      src="${HOME}/${rel}"
+      [[ -e "$src" && ! -L "$src" ]] || continue
+      dst="${handoff_dir}/auth/${rel}"
+      if [[ -d "$src" ]]; then
+        while IFS= read -r -d '' item; do
+          item_rel="${item#"${src}/"}"
+          case "$item_rel" in
+            *skills*|*rules*|*hooks*|*plugins*|*GEMINI.md*|*AGENTS.md*)
+              continue
+              ;;
+          esac
+          if [[ -d "$item" ]]; then
+            mkdir -p "${dst}/${item_rel}"
+          elif [[ -f "$item" ]]; then
+            mkdir -p "$(dirname "${dst}/${item_rel}")"
+            cp "$item" "${dst}/${item_rel}"
+          fi
+        done < <(find "$src" -mindepth 1 ! -type l -print0 2>/dev/null)
+        mkdir -p "$dst"
+      elif [[ -f "$src" ]]; then
+        mkdir -p "$(dirname "$dst")"
+        cp "$src" "$dst"
+      fi
+    done
+    if [[ -d "${handoff_dir}/auth" ]]; then
+      find "${handoff_dir}/auth" -exec chgrp "$stage_user" {} +
+      find "${handoff_dir}/auth" -type d -exec chmod 0750 {} +
+      find "${handoff_dir}/auth" -type f -exec chmod 0640 {} +
+    fi
+  fi
+
+  local ro_file
+  for ro_file in "$@"; do
+    [[ -f "$ro_file" ]] || continue
+    mkdir -p "${handoff_dir}/logs"
+    cp "$ro_file" "${handoff_dir}/logs/$(basename "$ro_file")"
+  done
+  if [[ -d "${handoff_dir}/logs" ]]; then
+    chgrp -R "$stage_user" "${handoff_dir}/logs"
+    chmod 0750 "${handoff_dir}/logs"
+    chmod 0640 "${handoff_dir}/logs/"*
+  fi
+
+  printf '%s\n' "$handoff_dir"
+}
+
 factory_run_role() {
   local role="$1"
   local model="$2"
   local prompt="$3"
   local log_file="${4:-}"
-  local author_label
+  local workdir="${5:-$PWD}"
+  local stage_user author_label
 
+  stage_user="$(factory_stage_user_for_role "$role")" || return 1
   case "$role" in
     build)  author_label="Factory Build" ;;
     qa)     author_label="Factory QA" ;;
     review) author_label="Factory Review" ;;
     wiki)   author_label="Factory Wiki" ;;
-    *)
-      echo "Error: Unknown factory role '${role}'." >&2
-      return 1
-      ;;
   esac
 
-  if [[ -n "$log_file" ]]; then
-    FACTORY_ROLE="$role" \
-    GIT_AUTHOR_NAME="${author_label} (${model})" \
-    GIT_AUTHOR_EMAIL="factory-${role}@local" \
-    GIT_COMMITTER_NAME="${author_label} (${model})" \
-    GIT_COMMITTER_EMAIL="factory-${role}@local" \
-      factory_run_agent "$model" "$prompt" \
-      | tee "$log_file"
-  else
-    FACTORY_ROLE="$role" \
-    GIT_AUTHOR_NAME="${author_label} (${model})" \
-    GIT_AUTHOR_EMAIL="factory-${role}@local" \
-    GIT_COMMITTER_NAME="${author_label} (${model})" \
-    GIT_COMMITTER_EMAIL="factory-${role}@local" \
-      factory_run_agent "$model" "$prompt"
+  if ! factory_uid_isolation_enabled; then
+    if [[ -n "$log_file" ]]; then
+      FACTORY_ROLE="$role" \
+      GIT_AUTHOR_NAME="${author_label} (${model})" \
+      GIT_AUTHOR_EMAIL="factory-${role}@local" \
+      GIT_COMMITTER_NAME="${author_label} (${model})" \
+      GIT_COMMITTER_EMAIL="factory-${role}@local" \
+        factory_run_agent "$model" "$prompt" \
+        | tee "$log_file"
+    else
+      FACTORY_ROLE="$role" \
+      GIT_AUTHOR_NAME="${author_label} (${model})" \
+      GIT_AUTHOR_EMAIL="factory-${role}@local" \
+      GIT_COMMITTER_NAME="${author_label} (${model})" \
+      GIT_COMMITTER_EMAIL="factory-${role}@local" \
+        factory_run_agent "$model" "$prompt"
+    fi
+    return $?
   fi
+
+  local abs_workdir
+  abs_workdir="$(cd "$workdir" && pwd)"
+  factory_prepare_stage_perms "$abs_workdir" "$role"
+
+  local handoff_dir
+  handoff_dir="$(factory_stage_prepare_handoff "$role" "$prompt")"
+
+  local agy_resolved
+  agy_resolved="$(command -v "$AGY_BIN" 2>/dev/null || true)"
+  if [[ -z "$agy_resolved" ]]; then
+    rm -rf "$handoff_dir"
+    echo "Error: '${AGY_BIN}' not found on PATH." >&2
+    return 1
+  fi
+
+  local -a stage_cmd=(
+    sudo -n -u "$stage_user" "$FACTORY_RUN_STAGE_BIN"
+    --role "$role"
+    --model "$model"
+    --workdir "$abs_workdir"
+    --handoff "$handoff_dir"
+    --prompt-file "${handoff_dir}/prompt.txt"
+    --author-name "${author_label} (${model})"
+    --author-email "factory-${role}@local"
+    --agy-bin "$agy_resolved"
+    --agy-flags "$AGY_FLAGS"
+    --timeout "$FACTORY_STAGE_TIMEOUT"
+    --kill-grace "$FACTORY_STAGE_KILL_GRACE"
+    --wiki-dir "$WIKI_DIR"
+    --extra-protected "${FACTORY_EXTRA_PROTECTED_PATHS:-}"
+  )
+  if [[ "$role" == "build" || "$role" == "qa" ]] && [[ -f "${abs_workdir}/.git/stage-index/index" ]]; then
+    stage_cmd+=(--index-file "${abs_workdir}/.git/stage-index/index")
+  fi
+
+  local rc=0
+  if [[ -n "$log_file" ]]; then
+    "${stage_cmd[@]}" | tee "$log_file" || rc=$?
+  else
+    "${stage_cmd[@]}" || rc=$?
+  fi
+
+  rm -rf "$handoff_dir"
+  factory_cleanup_stage_dir "$abs_workdir" "$role"
+  if [[ "$role" == "build" || "$role" == "qa" ]]; then
+    factory_sync_clone_index "$abs_workdir"
+  fi
+  return "$rc"
 }
 
 factory_assert_stage_integrity() {
