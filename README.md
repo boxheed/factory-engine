@@ -18,7 +18,8 @@ dev/
 │   │   ├── plan-wo.sh
 │   │   ├── run-wo.sh
 │   │   ├── ship-wo.sh
-│   │   └── lint-wiki.sh
+│   │   ├── lint-wiki.sh
+│   │   └── check-updates.sh     # Checks agy CLI, obsidian-wiki SHA, and base image freshness
 │   ├── lib/
 │   │   └── common.sh            # Shared config, harness boundary, protected paths & integrity guards
 │   ├── githooks/                # System-wide core.hooksPath (/opt/factory/githooks)
@@ -67,11 +68,17 @@ To keep `factory-engine` low-friction for a solo developer on a home workstation
    - `docs/wiki/` (optional project knowledge base; overridable via `WIKI_DIR`)
 2. Copy [templates/devcontainer.json](templates/devcontainer.json) into `<your-project>/.devcontainer/devcontainer.json`.
 3. Optionally adjust build `args` in `<your-project>/.devcontainer/devcontainer.json`:
-   - `NODE_VERSION` (default `"22"`)
    - `INSTALL_JAVA` (`"true"` / `"false"`)
    - `INSTALL_PYTHON` (`"true"` / `"false"`)
-   - `OBSIDIAN_WIKI_REF` (pinned commit SHA of `https://github.com/Ar9av/obsidian-wiki.git`)
+   - `OBSIDIAN_WIKI_REF` (pinned commit SHA of `https://github.com/Ar9av/obsidian-wiki.git`; base Node 22 image digest is pinned in `.devcontainer/Dockerfile`)
 4. Open `<your-project>` in VS Code and run **Dev Containers: Rebuild and Reopen in Container**.
+
+## Supply-Chain Pinning & Automated Maintenance
+
+- **Pinned Inputs:** [.devcontainer/Dockerfile](.devcontainer/Dockerfile) pins the `node:22-trixie-slim` base image by `@sha256` manifest digest and `obsidian-wiki` by commit SHA (`OBSIDIAN_WIKI_REF`), while GitHub Actions workflows pin actions by commit SHA. `agy` uses its SHA-512-verified bootstrapper (`install.sh`) and logs its installed version and SHA-256 during image build.
+- **Automated PRs (`.github/dependabot.yml`):** Opens grouped weekly PRs on Mondays for Docker base image digests and GitHub Actions updates.
+- **Weekly Maintenance & Alerts (`.github/workflows/maintenance.yml`):** Rebuilds images without cache, runs the full test + smoke suite, scans the `runtime` image with pinned `osv-scanner` (writing a Markdown summary and optional SARIF upload), and runs `check-updates.sh` — opening or updating a single rolling GitHub Issue if vulnerabilities or upstream updates (`agy`, `obsidian-wiki`) are found.
+- **On-Demand Local Check:** Run `check-updates.sh` inside the container (or with `docker` on the host) to check whether `agy`, `OBSIDIAN_WIKI_REF`, or the base image digest has a newer upstream version.
 
 ## Developing and Testing `factory-engine`
 

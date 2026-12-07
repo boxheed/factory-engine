@@ -5,7 +5,6 @@
     "context": "../../factory-engine/.devcontainer",
     "target": "runtime",
     "args": {
-      "NODE_VERSION": "22",
       "INSTALL_JAVA": "true",
       "INSTALL_PYTHON": "true"
     }

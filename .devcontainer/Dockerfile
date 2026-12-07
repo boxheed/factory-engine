@@ -1,5 +1,5 @@
-ARG NODE_VERSION=22
-FROM node:${NODE_VERSION}-trixie-slim AS runtime
+# Base image pinned by multi-arch manifest digest (kept fresh by .github/dependabot.yml)
+FROM node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS runtime
 
 USER root
 
@@ -96,6 +96,7 @@ COPY run-stage /usr/local/libexec/factory/run-stage
 RUN mv "/home/${USERNAME}/.local/bin/agy" /usr/local/bin/agy \
   && chown root:root /usr/local/bin/agy \
   && chmod 0755 /usr/local/bin/agy \
+  && echo "[build] installed agy $(/usr/local/bin/agy --version 2>/dev/null || echo unknown) ($(sha256sum /usr/local/bin/agy | awk '{print $1}'))" \
   && chown -R root:root /usr/local/libexec/factory \
   && chmod 0755 /usr/local/libexec/factory /usr/local/libexec/factory/run-stage \
   && printf '%s\n' \

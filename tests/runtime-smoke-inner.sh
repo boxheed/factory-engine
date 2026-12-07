@@ -45,6 +45,8 @@ test "$(stat -c '%a' /home/vscode)" = "700"
 test "$(git config --system --get core.hooksPath)" = "/opt/factory/githooks"
 command -v setup-workspace.sh >/dev/null
 command -v run-wo.sh >/dev/null
+command -v check-updates.sh >/dev/null
+check-updates.sh --help >/dev/null
 test "$(command -v agy)" = "/usr/local/bin/agy"
 if test -w /usr/local/bin/agy || touch /usr/local/bin/agy 2>/dev/null; then
   echo "ERROR: /usr/local/bin/agy is writable by $(id -un)!" >&2

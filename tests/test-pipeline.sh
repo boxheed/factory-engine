@@ -493,4 +493,33 @@ fi
 )
 assert_file_exists "${PROJ_SUB}/.worktrees/.logs/wo-001-subdir-case/trailers.txt" "run-wo.sh succeeds when invoked from a subdirectory"
 
+# --- Test 12: check-updates.sh reports up-to-date and update-available states ---
+TMP_UPD="$(make_temp_dir)"
+cat <<'EOF' > "${TMP_UPD}/manifest.json"
+{"version":"9.9.9","url":"https://example.invalid/agy","sha512":"00"}
+EOF
+CUR_WIKI_REF="$(awk -F= '/^ARG OBSIDIAN_WIKI_REF=/ {v=$2; gsub(/"/, "", v); print v; exit}' "${ENGINE_ROOT}/.devcontainer/Dockerfile")"
+CUR_BASE_DIGEST="$(awk '/^FROM / {print $2; exit}' "${ENGINE_ROOT}/.devcontainer/Dockerfile")"
+CUR_BASE_DIGEST="${CUR_BASE_DIGEST#*@}"
+
+UPD_OK_OUT="$(
+  FACTORY_AGY_MANIFEST_URL="file://${TMP_UPD}/manifest.json" \
+  FACTORY_AGY_CURRENT="9.9.9" \
+  FACTORY_OBSIDIAN_WIKI_UPSTREAM_SHA="$CUR_WIKI_REF" \
+  FACTORY_BASE_IMAGE_UPSTREAM_DIGEST="$CUR_BASE_DIGEST" \
+    check-updates.sh --markdown --exit-code
+)"
+assert_contains "$UPD_OK_OUT" "UP TO DATE" "check-updates.sh reports UP TO DATE when versions match"
+
+UPD_RC=0
+UPD_STALE_OUT="$(
+  FACTORY_AGY_MANIFEST_URL="file://${TMP_UPD}/manifest.json" \
+  FACTORY_AGY_CURRENT="1.0.0" \
+  FACTORY_OBSIDIAN_WIKI_UPSTREAM_SHA="0000000000000000000000000000000000000000" \
+  FACTORY_BASE_IMAGE_UPSTREAM_DIGEST="$CUR_BASE_DIGEST" \
+    check-updates.sh --markdown --exit-code
+)" || UPD_RC=$?
+assert_eq "$UPD_RC" "2" "check-updates.sh --exit-code returns 2 when updates are available"
+assert_contains "$UPD_STALE_OUT" "UPDATE AVAILABLE" "check-updates.sh --markdown highlights UPDATE AVAILABLE"
+
 finish_tests "test-pipeline"

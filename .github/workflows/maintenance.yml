@@ -1,0 +1,109 @@
+name: Weekly Maintenance
+
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  issues: write
+
+jobs:
+  weekly-maintenance:
+    runs-on: ubuntu-latest
+    env:
+      OSV_SCANNER_VERSION: v2.7.1
+      OSV_SCANNER_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Rebuild images without cache and run smoke tests
+        run: |
+          docker build --no-cache --target runtime -t factory-engine:test-runtime -f .devcontainer/Dockerfile .devcontainer
+          docker build --target engine-dev -t factory-engine:test-dev -f .devcontainer/Dockerfile .devcontainer
+          docker run --rm -v "${PWD}:/workspaces/factory-engine:ro" -e REQUIRE_SHELLCHECK=1 factory-engine:test-dev bash /workspaces/factory-engine/tests/run-all.sh
+          ./tests/test-container.sh
+
+      - name: Install pinned osv-scanner and scan runtime image
+        id: osv
+        run: |
+          curl -fsSL -o /tmp/osv-scanner "https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SCANNER_SHA256}  /tmp/osv-scanner" | sha256sum -c -
+          chmod +x /tmp/osv-scanner
+
+          set +e
+          /tmp/osv-scanner scan image factory-engine:test-runtime --format sarif --output osv-results.sarif
+          OSV_RC=$?
+          /tmp/osv-scanner scan image factory-engine:test-runtime --format markdown --output osv-results.md
+          set -e
+          echo "osv_rc=${OSV_RC}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload SARIF results to GitHub Security (if enabled)
+        if: always() && hashFiles('osv-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
+        continue-on-error: true
+        with:
+          sarif_file: osv-results.sarif
+
+      - name: Check upstream updates and publish summary
+        id: updates
+        run: |
+          AGY_VER="$(docker run --rm factory-engine:test-runtime agy --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+          set +e
+          FACTORY_AGY_CURRENT="$AGY_VER" ./bin/check-updates.sh --markdown --exit-code > updates.md
+          UPDATES_RC=$?
+          set -e
+          echo "updates_rc=${UPDATES_RC}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Upstream Dependency Freshness"
+            echo ""
+            cat updates.md
+            echo ""
+            echo "## Container Vulnerability Scan (osv-scanner ${OSV_SCANNER_VERSION})"
+            echo ""
+            if [[ -s osv-results.md ]]; then
+              cat osv-results.md
+            else
+              echo "No vulnerabilities reported."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update or close rolling maintenance issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OSV_RC: ${{ steps.osv.outputs.osv_rc }}
+          UPDATES_RC: ${{ steps.updates.outputs.updates_rc }}
+        run: |
+          ISSUE_TITLE="Maintenance: Upstream Updates & Image Scan"
+          EXISTING_NUM="$(gh issue list --state open --search "\"${ISSUE_TITLE}\" in:title" --json number,title --jq ".[] | select(.title == \"${ISSUE_TITLE}\") | .number" | head -n 1 || true)"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          if [[ "$OSV_RC" != "0" || "$UPDATES_RC" == "2" ]]; then
+            {
+              echo "Automated weekly maintenance check ([workflow run](${RUN_URL}))."
+              echo ""
+              echo "### Upstream Dependency Status"
+              echo ""
+              cat updates.md
+              echo ""
+              echo "### Image Scan (\`osv-scanner ${OSV_SCANNER_VERSION}\`, exit \`${OSV_RC}\`)"
+              echo ""
+              if [[ -s osv-results.md ]]; then
+                cat osv-results.md
+              else
+                echo "No Markdown scan output produced; inspect the workflow run logs."
+              fi
+            } > maintenance-report.md
+
+            if [[ -n "$EXISTING_NUM" ]]; then
+              gh issue edit "$EXISTING_NUM" --body-file maintenance-report.md
+            else
+              gh issue create --title "$ISSUE_TITLE" --body-file maintenance-report.md
+            fi
+          elif [[ -n "$EXISTING_NUM" ]]; then
+            gh issue close "$EXISTING_NUM" --comment "Latest weekly maintenance run (${RUN_URL}) found no vulnerabilities or pending upstream updates."
+          fi
