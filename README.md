@@ -44,8 +44,18 @@ dev/
 ## Threat Model & Containment Scope
 
 - **Kernel-Enforced Boundaries:** `/repo` (host repository), `/opt/factory` (orchestrator, hooks, skills), `/opt/external-skills`, `/etc/factory/skills.json`, `/usr/local/bin/agy`, and `/usr/local/libexec/factory/run-stage` are either mounted `readonly` or owned by `root` with zero root `sudo` escalation. Each stage runs under its own unprivileged `factory-*` UID with an ephemeral `HOME` (resetting `~/.gemini` between stages while copying only allowlisted interactive `agy` auth files), and `/home/vscode`, `/outbox`, and `.worktrees/.logs/` are `0700` private to `vscode`.
+- **Container Capability Hardening:** [templates/devcontainer.json](templates/devcontainer.json) drops all default Linux capabilities (`--cap-drop=ALL`), adds back only `SETUID`, `SETGID`, and `AUDIT_WRITE` for one-way `sudo`, and caps container processes (`--pids-limit=512`). After transitioning to the stage UID, `run-stage` wraps every agent command with `setpriv --no-new-privs`, irreversibly enforcing `NoNewPrivs: 1` on the entire agent process tree.
 - **Same-UID Defense-in-Depth Fallback (`FACTORY_ISOLATE_UID=0`):** When running outside the container (e.g. unit/CI environments without `sudo`), `lib/common.sh` falls back to `PATH` sanitization (`~/.local/bin` demoted), trusted system binary resolution, `factory_guard_git` (`GIT_CONFIG_GLOBAL=/dev/null`, `core.fsmonitor=`, `diff.external=`), and `git config --list --show-origin` snapshots.
-- **Current Limits:** All stage UIDs share the container's network and PID namespace, and `agy` receives a copy of the active user's auth token inside its ephemeral `HOME`. Network egress controls and container hardening (`--cap-drop=ALL`, `--security-opt=no-new-privileges`) are tracked separately.
+- **Current Limits:** All stage UIDs share the container's network and PID namespace, and `agy` receives a copy of the active user's auth token inside its ephemeral `HOME`.
+
+### Deliberate Non-Goals (Pragmatic Solo-Dev Scope)
+
+To keep `factory-engine` low-friction for a solo developer on a home workstation, the following stricter measures were intentionally omitted:
+
+1. **Container-wide `--security-opt=no-new-privileges:true`:** Setting `no-new-privileges` at the container boundary disables `setuid` globally, which would break `vscode`'s one-way `sudo` into `factory-*`. Enforcing `setpriv --no-new-privs` inside `run-stage` achieves `NoNewPrivs: 1` for every agent process tree while preserving per-stage UID transitions.
+2. **Network egress proxies / domain allowlists:** Maintaining an egress firewall or proxy allowlist creates heavy day-to-day friction as package registries (npm, PyPI, Maven/Gradle), CDNs, and model API endpoints evolve. Host read-only mounts (`/repo:ro`) and keeping host credentials/SSH keys out of the container already bound the blast radius.
+3. **Removing `openssh-client` from the runtime image:** Saves negligible disk space (~2 MB) while breaking ad-hoc SSH Git operations inside the container.
+4. **Per-stage ephemeral containers (Docker-outside-of-Docker):** Mounting `/var/run/docker.sock` inside a devcontainer exposes host-root equivalence to any process inside it, and driving containers from the host breaks the single-devcontainer VS Code workflow on Windows.
 
 ## Onboarding a Sibling Project
 

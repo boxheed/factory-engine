@@ -58,6 +58,11 @@ docker run --rm \
 
 echo "=== [3/3] Verifying isolation, read-only mounts, and bootstrap inside runtime ==="
 docker run --rm \
+  --cap-drop=ALL \
+  --cap-add=SETUID \
+  --cap-add=SETGID \
+  --cap-add=AUDIT_WRITE \
+  --pids-limit=512 \
   -v "${ENGINE_ROOT}:/opt/factory:ro" \
   -v "${SAMPLE_REPO}:/repo:ro" \
   "$IMAGE_RUNTIME" \

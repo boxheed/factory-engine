@@ -213,12 +213,21 @@ else
   unset GIT_INDEX_FILE 2>/dev/null || true
 fi
 
+SETPRIV_BIN="/usr/bin/setpriv"
+if [[ ! -x "$SETPRIV_BIN" ]]; then
+  SETPRIV_BIN="$(command -v setpriv 2>/dev/null || true)"
+fi
+if [[ -z "$SETPRIV_BIN" || ! -x "$SETPRIV_BIN" ]]; then
+  echo "[run-stage] ERROR: 'setpriv' not found; cannot enforce NoNewPrivs for stage." >&2
+  exit 1
+fi
+
 prompt="$(cat "$prompt_file")"
 declare -a extra_flags=()
 if [[ -n "$agy_flags" ]]; then
   read -r -a extra_flags <<< "$agy_flags"
 fi
-declare -a cmd=("$agy_bin" --model "$model" "${extra_flags[@]}" -p "$prompt")
+declare -a cmd=("$SETPRIV_BIN" --no-new-privs "$agy_bin" --model "$model" "${extra_flags[@]}" -p "$prompt")
 
 if [[ -z "$stage_timeout" || "$stage_timeout" == "0" ]]; then
   "${cmd[@]}"

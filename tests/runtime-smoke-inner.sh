@@ -7,6 +7,8 @@ set -euo pipefail
 echo "[smoke] user=$(id -un) uid=$(id -u)"
 test "$(id -un)" = "vscode"
 test "$(id -u)" -ne 0
+test "$(awk '/^CapEff:/ {print $2}' /proc/self/status)" = "0000000000000000"
+test "$(awk '/^CapBnd:/ {print $2}' /proc/self/status)" = "00000000200000c0"
 
 # Verify one-way sudo boundary: zero root escalation, zero arbitrary command execution
 if sudo -n -u root true 2>/dev/null; then
@@ -118,6 +120,7 @@ assert_eacces() {
 case "${FACTORY_ROLE:-}" in
   build)
     test "$(id -un)" = "factory-build"
+    grep -qE '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
     test "$HOME" != "/home/vscode"
     case "$HOME" in
       /tmp/factory-home-*) ;;
@@ -166,6 +169,7 @@ case "${FACTORY_ROLE:-}" in
     ;;
   review)
     test "$(id -un)" = "factory-review"
+    grep -qE '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
     assert_eacces src/smoke-uid.js
     assert_eacces tests/acceptance/smoke-uid.sh
     assert_eacces .git/config

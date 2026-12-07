@@ -18,6 +18,13 @@
     "source=${localWorkspaceFolderBasename}-outbox,target=/outbox,type=volume"
   ],
   "remoteUser": "vscode",
+  "runArgs": [
+    "--cap-drop=ALL",
+    "--cap-add=SETUID",
+    "--cap-add=SETGID",
+    "--cap-add=AUDIT_WRITE",
+    "--pids-limit=512"
+  ],
   "postCreateCommand": "/opt/factory/bin/setup-workspace.sh /repo /workspace",
   "containerEnv": {
     "FACTORY_HOME": "/opt/factory",
