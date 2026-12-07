@@ -21,6 +21,7 @@ BRANCH_NAME="feat/${WO_SLUG}"
 WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"
 LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
 TRAILERS_FILE="${LOG_DIR}/trailers.txt"
+TRAILERS_SIG_FILE="${TRAILERS_FILE}.hmac"
 RUN_LOG="metrics/run-log.md"
 
 SHIP_LOCK_OPEN=false
@@ -62,6 +63,18 @@ fi
 if [[ ! -f "$TRAILERS_FILE" ]]; then
   echo "Error: No verification record found at ${TRAILERS_FILE}." >&2
   echo "Run run-wo.sh ${WO_FILE} first." >&2
+  exit 1
+fi
+
+if [[ "$FACTORY_REQUIRE_HMAC" != "0" ]]; then
+  factory_verify_file_hmac "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"
+fi
+
+TRAILER_WO="$(awk -F': *' '/^Work-Order:/ {print $2; exit}' "$TRAILERS_FILE" || true)"
+TRAILER_QA="$(awk -F': *' '/^QA-Verdict:/ {print $2; exit}' "$TRAILERS_FILE" || true)"
+TRAILER_RV="$(awk -F': *' '/^Review-Verdict:/ {print $2; exit}' "$TRAILERS_FILE" || true)"
+if [[ "$TRAILER_WO" != "$WO_FILE" || "$TRAILER_QA" != "PASS" || "$TRAILER_RV" != "APPROVE" ]]; then
+  echo "BOUNDARY VIOLATION: ${TRAILERS_FILE} does not represent an approved run for ${WO_FILE}." >&2
   exit 1
 fi
 

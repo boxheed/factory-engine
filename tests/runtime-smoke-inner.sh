@@ -134,6 +134,11 @@ case "${FACTORY_ROLE:-}" in
       exit 1
     fi
     assert_eacces /home/vscode/probe
+    assert_eacces /home/vscode/.factory/hmac.key
+    if test -r /home/vscode/.factory/hmac.key; then
+      echo "ERROR: factory-build can read orchestrator HMAC key!" >&2
+      exit 1
+    fi
     assert_eacces /outbox/probe
     assert_eacces /workspace/.worktrees/.logs/wo-001-smoke-uid/probe
     assert_eacces AGENTS.md
@@ -199,9 +204,12 @@ chmod 0755 "${SMOKE_STUB_DIR}/agy"
   printf 'y\n' | AGY_BIN="${SMOKE_STUB_DIR}/agy" plan-wo.sh smoke-uid >/dev/null
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" run-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
   test "$(stat -c '%a' /workspace/.worktrees/.logs/wo-001-smoke-uid)" = "700"
+  test "$(stat -c '%a' /home/vscode/.factory/hmac.key)" = "600"
+  test -f /workspace/.worktrees/.logs/wo-001-smoke-uid/trailers.txt.hmac
   printf 'n\ny\nn\ny\n' | FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" ship-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
   test -f /outbox/wo-001-smoke-uid.bundle
   test -f /outbox/wo-001-smoke-uid-logs/trailers.txt
+  test -f /outbox/wo-001-smoke-uid-logs/trailers.txt.hmac
   test ! -d /workspace/.worktrees/wo-001-smoke-uid
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" lint-wiki.sh >/dev/null
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" lint-wiki.sh --fix >/dev/null

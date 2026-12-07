@@ -181,6 +181,8 @@ export PATH="${ENGINE_ROOT}/bin:${STUB_DIR}:${PATH}"
 export FACTORY_HOME="${ENGINE_ROOT}"
 export FACTORY_HOOKS_DIR="${ENGINE_ROOT}/githooks"
 export FACTORY_ISOLATE_UID="0"
+FACTORY_HMAC_KEY_FILE="$(make_temp_dir)/hmac.key"
+export FACTORY_HMAC_KEY_FILE
 
 make_sample_project() {
   local dir="$1"
@@ -254,6 +256,7 @@ assert_contains "$(cat "${PROJ1}/docs/work-orders/WO-001-csv-export.md")" "**Sta
 )
 TRAILERS="${PROJ1}/.worktrees/.logs/wo-001-csv-export/trailers.txt"
 assert_file_exists "$TRAILERS" "run-wo.sh generated trailers.txt"
+assert_file_exists "${TRAILERS}.hmac" "run-wo.sh generated trailers.txt.hmac"
 assert_contains "$(cat "$TRAILERS")" "QA-Verdict: PASS" "trailers records QA PASS"
 assert_contains "$(cat "$TRAILERS")" "Review-Verdict: APPROVE" "trailers records Review APPROVE"
 
@@ -521,5 +524,53 @@ UPD_STALE_OUT="$(
 )" || UPD_RC=$?
 assert_eq "$UPD_RC" "2" "check-updates.sh --exit-code returns 2 when updates are available"
 assert_contains "$UPD_STALE_OUT" "UPDATE AVAILABLE" "check-updates.sh --markdown highlights UPDATE AVAILABLE"
+
+# --- Test 13: HMAC signature rejects tampered, missing, or forged trailers.txt ---
+TMP_HMAC="$(make_temp_dir)"
+PROJ_HMAC="${TMP_HMAC}/proj"
+OUTBOX_HMAC="${TMP_HMAC}/outbox"
+mkdir -p "$OUTBOX_HMAC"
+make_sample_project "$PROJ_HMAC"
+(
+  cd "$PROJ_HMAC"
+  printf 'y\n' | plan-wo.sh hmac-case >/dev/null
+  STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null
+)
+HMAC_LOG_DIR="${PROJ_HMAC}/.worktrees/.logs/wo-001-hmac-case"
+cp "${HMAC_LOG_DIR}/trailers.txt" "${TMP_HMAC}/trailers.orig"
+cp "${HMAC_LOG_DIR}/trailers.txt.hmac" "${TMP_HMAC}/trailers.hmac.orig"
+
+# 13a: Tampering with trailers.txt content is rejected
+sed -i 's/^Factory-Attempts: .*/Factory-Attempts: 9/' "${HMAC_LOG_DIR}/trailers.txt"
+if (cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
+  fail "ship-wo.sh accepted tampered trailers.txt"
+else
+  pass "ship-wo.sh rejects tampered trailers.txt"
+fi
+
+# 13b: Missing trailers.txt.hmac is rejected
+cp "${TMP_HMAC}/trailers.orig" "${HMAC_LOG_DIR}/trailers.txt"
+rm -f "${HMAC_LOG_DIR}/trailers.txt.hmac"
+if (cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
+  fail "ship-wo.sh accepted trailers.txt without trailers.txt.hmac"
+else
+  pass "ship-wo.sh rejects missing trailers.txt.hmac"
+fi
+
+# 13c: Forged trailers.txt.hmac (wrong key) is rejected
+printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' > "${HMAC_LOG_DIR}/trailers.txt.hmac"
+if (cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
+  fail "ship-wo.sh accepted forged trailers.txt.hmac"
+else
+  pass "ship-wo.sh rejects forged trailers.txt.hmac"
+fi
+
+# 13d: Valid original trailers.txt + trailers.txt.hmac succeeds
+cp "${TMP_HMAC}/trailers.hmac.orig" "${HMAC_LOG_DIR}/trailers.txt.hmac"
+if (cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
+  pass "ship-wo.sh succeeds with valid trailers.txt and trailers.txt.hmac"
+else
+  fail "ship-wo.sh rejected valid trailers.txt and trailers.txt.hmac"
+fi
 
 finish_tests "test-pipeline"

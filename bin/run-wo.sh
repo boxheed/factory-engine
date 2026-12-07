@@ -25,6 +25,7 @@ BRANCH_NAME="feat/${WO_SLUG}"
 WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"
 LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
 TRAILERS_FILE="${LOG_DIR}/trailers.txt"
+TRAILERS_SIG_FILE="${TRAILERS_FILE}.hmac"
 
 factory_validate_models "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"
 
@@ -45,8 +46,8 @@ fi
 # The verification record is only trusted if THIS run writes it on full success.
 # Drop any record from a previous run up front, and drop anything an agent may have
 # written into LOG_DIR mid-run if the pipeline exits unsuccessfully.
-rm -f "$TRAILERS_FILE"
-trap 'rc=$?; if (( rc != 0 )); then rm -f "$TRAILERS_FILE"; fi' EXIT
+rm -f "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"
+trap 'rc=$?; if (( rc != 0 )); then rm -f "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"; fi' EXIT
 if [[ ! -d "$WORKTREE_DIR" ]]; then
   "$_FACTORY_GIT_BIN" clone --quiet --local --no-hardlinks "$REPO_ROOT" "$WORKTREE_DIR"
   "$_FACTORY_GIT_BIN" -C "$WORKTREE_DIR" config core.sharedRepository group
@@ -233,6 +234,7 @@ Review-Verdict: ${REVIEW_VERDICT}
 Stage-Durations: build=${BUILD_ELAPSED} verify=${VERIFY_ELAPSED} qa=${QA_ELAPSED} review=${REVIEW_ELAPSED} total=${TOTAL_ELAPSED}
 Factory-Timestamp: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 EOF
+  factory_sign_file_hmac "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"
 )
 
 # Publish verified branch back to the main repository clone so ship-wo.sh can inspect and merge it

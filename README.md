@@ -44,7 +44,7 @@ dev/
 
 ## Threat Model & Containment Scope
 
-- **Kernel-Enforced Boundaries:** `/repo` (host repository), `/opt/factory` (orchestrator, hooks, skills), `/opt/external-skills`, `/etc/factory/skills.json`, `/usr/local/bin/agy`, and `/usr/local/libexec/factory/run-stage` are either mounted `readonly` or owned by `root` with zero root `sudo` escalation. Each stage runs under its own unprivileged `factory-*` UID with an ephemeral `HOME` (resetting `~/.gemini` between stages while copying only allowlisted interactive `agy` auth files), and `/home/vscode`, `/outbox`, and `.worktrees/.logs/` are `0700` private to `vscode`.
+- **Kernel-Enforced Boundaries:** `/repo` (host repository), `/opt/factory` (orchestrator, hooks, skills), `/opt/external-skills`, `/etc/factory/skills.json`, `/usr/local/bin/agy`, and `/usr/local/libexec/factory/run-stage` are either mounted `readonly` or owned by `root` with zero root `sudo` escalation. Each stage runs under its own unprivileged `factory-*` UID with an ephemeral `HOME` (resetting `~/.gemini` between stages while copying only allowlisted interactive `agy` auth files), and `/home/vscode`, `/outbox`, and `.worktrees/.logs/` are `0700` private to `vscode`. On completion, `run-wo.sh` signs `trailers.txt` with an HMAC-SHA256 key (`~/.factory/hmac.key`, `0600`) that `ship-wo.sh` verifies in constant time before merging.
 - **Container Capability Hardening:** [templates/devcontainer.json](templates/devcontainer.json) drops all default Linux capabilities (`--cap-drop=ALL`), adds back only `SETUID`, `SETGID`, and `AUDIT_WRITE` for one-way `sudo`, and caps container processes (`--pids-limit=512`). After transitioning to the stage UID, `run-stage` wraps every agent command with `setpriv --no-new-privs`, irreversibly enforcing `NoNewPrivs: 1` on the entire agent process tree.
 - **Same-UID Defense-in-Depth Fallback (`FACTORY_ISOLATE_UID=0`):** When running outside the container (e.g. unit/CI environments without `sudo`), `lib/common.sh` falls back to `PATH` sanitization (`~/.local/bin` demoted), trusted system binary resolution, `factory_guard_git` (`GIT_CONFIG_GLOBAL=/dev/null`, `core.fsmonitor=`, `diff.external=`), and `git config --list --show-origin` snapshots.
 - **Current Limits:** All stage UIDs share the container's network and PID namespace, and `agy` receives a copy of the active user's auth token inside its ephemeral `HOME`.
@@ -108,4 +108,6 @@ To keep `factory-engine` low-friction for a solo developer on a home workstation
 | `VERIFY_CMD` | `./scripts/verify.sh` | Deterministic sensor command executed by `run-wo.sh`. |
 | `WIKI_DIR` | `docs/wiki` | Path to the project knowledge base vault. |
 | `FACTORY_EXTRA_PROTECTED_PATHS` | `""` | Colon-separated extra paths protected from `FACTORY_ROLE=build` (e.g. `package.json:config/lock.json`). |
+| `FACTORY_HMAC_KEY_FILE` | `~/.factory/hmac.key` | Orchestrator-private HMAC-SHA256 key used to sign and verify `trailers.txt`. |
+| `FACTORY_REQUIRE_HMAC` | `1` | Require valid `trailers.txt.hmac` and approved verdicts in `ship-wo.sh` (`0` disables). |
 | `FACTORY_OUTBOX_DIR` | `/outbox` | Directory where `ship-wo.sh` writes verified Git bundles. |

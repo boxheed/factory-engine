@@ -20,6 +20,10 @@ FACTORY_ISOLATE_UID="${FACTORY_ISOLATE_UID:-auto}"
 FACTORY_RUN_STAGE_BIN="${FACTORY_RUN_STAGE_BIN:-/usr/local/libexec/factory/run-stage}"
 FACTORY_AUTH_COPY_PATHS="${FACTORY_AUTH_COPY_PATHS:-.gemini/antigravity-cli:.gemini/oauth_creds.json:.gemini/google_accounts.json:.config/antigravity}"
 
+# Orchestrator-private HMAC key used to sign/verify trailers.txt
+FACTORY_HMAC_KEY_FILE="${FACTORY_HMAC_KEY_FILE:-${HOME:-/tmp}/.factory/hmac.key}"
+FACTORY_REQUIRE_HMAC="${FACTORY_REQUIRE_HMAC:-1}"
+
 # Default models per role (run `agy models` to verify exact IDs for your plan).
 PLAN_MODEL="${PLAN_MODEL:-gemini-4-neon-high}"
 BUILD_MODEL="${BUILD_MODEL:-gemini-pro-orchestrator-neon}"
@@ -465,7 +469,7 @@ factory_stage_prepare_handoff() {
       rel="${rel%/}"
       [[ -n "$rel" ]] || continue
       case "$rel" in
-        *..*|*skills*|*rules*|*hooks*|*plugins*|*GEMINI.md*|*AGENTS.md*)
+        *..*|*skills*|*rules*|*hooks*|*plugins*|*GEMINI.md*|*AGENTS.md*|*hmac*|*.factory*)
           continue
           ;;
       esac
@@ -476,7 +480,7 @@ factory_stage_prepare_handoff() {
         while IFS= read -r -d '' item; do
           item_rel="${item#"${src}/"}"
           case "$item_rel" in
-            *skills*|*rules*|*hooks*|*plugins*|*GEMINI.md*|*AGENTS.md*)
+            *skills*|*rules*|*hooks*|*plugins*|*GEMINI.md*|*AGENTS.md*|*hmac*|*.factory*)
               continue
               ;;
           esac
@@ -684,4 +688,110 @@ factory_extract_verdict() {
           }
         }
       '
+}
+
+factory_ensure_hmac_key() {
+  local key_file="${1:-$FACTORY_HMAC_KEY_FILE}"
+  if [[ -f "$key_file" && -s "$key_file" ]]; then
+    if [[ -O "$key_file" ]]; then
+      chmod 0600 "$key_file" 2>/dev/null || true
+    fi
+    return 0
+  fi
+
+  local key_dir tmp_key
+  key_dir="$(dirname "$key_file")"
+  mkdir -p "$key_dir"
+  chmod 0700 "$key_dir" 2>/dev/null || true
+
+  tmp_key="$(umask 077 && mktemp "${key_dir}/hmac.key.tmp.XXXXXX")"
+  if command -v node >/dev/null 2>&1; then
+    node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex") + "\n")' > "$tmp_key"
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 32 > "$tmp_key"
+  else
+    rm -f "$tmp_key"
+    echo "Error: Neither 'node' nor 'openssl' is available to generate HMAC key." >&2
+    return 1
+  fi
+  chmod 0600 "$tmp_key"
+  mv "$tmp_key" "$key_file"
+}
+
+_factory_compute_file_hmac() {
+  local target_file="$1"
+  local key_file="$2"
+  if command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const crypto = require("crypto");
+      const key = fs.readFileSync(process.argv[1], "utf8").trim();
+      const data = fs.readFileSync(process.argv[2]);
+      process.stdout.write(crypto.createHmac("sha256", key).update(data).digest("hex") + "\n");
+    ' "$key_file" "$target_file"
+  elif command -v openssl >/dev/null 2>&1; then
+    local key_hex
+    key_hex="$(tr -d '\r\n' < "$key_file")"
+    openssl dgst -sha256 -hmac "$key_hex" -r "$target_file" | awk '{print tolower($1)}'
+  else
+    echo "Error: Neither 'node' nor 'openssl' is available for HMAC calculation." >&2
+    return 1
+  fi
+}
+
+factory_sign_file_hmac() {
+  local target_file="$1"
+  local sig_file="$2"
+  factory_ensure_hmac_key "$FACTORY_HMAC_KEY_FILE"
+  local digest tmp_sig
+  digest="$(_factory_compute_file_hmac "$target_file" "$FACTORY_HMAC_KEY_FILE")"
+  tmp_sig="$(umask 077 && mktemp "${sig_file}.tmp.XXXXXX")"
+  printf '%s\n' "$digest" > "$tmp_sig"
+  chmod 0600 "$tmp_sig"
+  mv "$tmp_sig" "$sig_file"
+}
+
+factory_verify_file_hmac() {
+  local target_file="$1"
+  local sig_file="$2"
+  if [[ -z "$FACTORY_HMAC_KEY_FILE" || ! -s "$FACTORY_HMAC_KEY_FILE" ]]; then
+    echo "BOUNDARY VIOLATION: HMAC key not found at ${FACTORY_HMAC_KEY_FILE}; cannot verify ${target_file}." >&2
+    return 1
+  fi
+  if [[ ! -f "$target_file" ]]; then
+    echo "BOUNDARY VIOLATION: Verification target not found: ${target_file}." >&2
+    return 1
+  fi
+  if [[ ! -s "$sig_file" ]]; then
+    echo "BOUNDARY VIOLATION: Missing or empty HMAC signature at ${sig_file}." >&2
+    return 1
+  fi
+
+  if command -v node >/dev/null 2>&1; then
+    if ! node -e '
+      const fs = require("fs");
+      const crypto = require("crypto");
+      const key = fs.readFileSync(process.argv[1], "utf8").trim();
+      const data = fs.readFileSync(process.argv[2]);
+      const actualHex = fs.readFileSync(process.argv[3], "utf8").trim().toLowerCase();
+      const expectedHex = crypto.createHmac("sha256", key).update(data).digest("hex");
+      const a = Buffer.from(actualHex, "hex");
+      const b = Buffer.from(expectedHex, "hex");
+      if (actualHex.length !== 64 || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        process.exit(1);
+      }
+    ' "$FACTORY_HMAC_KEY_FILE" "$target_file" "$sig_file"; then
+      echo "BOUNDARY VIOLATION: ${target_file} HMAC verification failed (forged or tampered verification record)." >&2
+      return 1
+    fi
+  else
+    local actual_hex expected_hex
+    actual_hex="$(tr -d '[:space:]' < "$sig_file" | tr '[:upper:]' '[:lower:]')"
+    expected_hex="$(_factory_compute_file_hmac "$target_file" "$FACTORY_HMAC_KEY_FILE" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    if [[ ${#actual_hex} -ne 64 || "$actual_hex" != "$expected_hex" ]]; then
+      echo "BOUNDARY VIOLATION: ${target_file} HMAC verification failed (forged or tampered verification record)." >&2
+      return 1
+    fi
+  fi
+  return 0
 }
