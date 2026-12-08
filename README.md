@@ -88,6 +88,19 @@ For the full threat model, UID/Git permission matrix, container capability harde
    check-updates.sh             # check agy, obsidian-wiki & base image freshness
    ```
 
+## Agent Roles & Skills
+
+| Role | Entrypoint(s) | `FACTORY_ROLE` / Stage UID | Model Env Var | Skill / Prompt Source | Write & Commit Scope |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `plan` | `plan-wo.sh` | *(interactive as `vscode`)* | `PLAN_MODEL` | `skills/factory-plan/SKILL.md` (`/factory-plan`) | Drafts Work Order & optional ADR; `plan-wo.sh` commits on human confirmation. |
+| `build` | `run-wo.sh` | `build` (`factory-build`) | `BUILD_MODEL` | `skills/factory-build/SKILL.md` | Writes non-protected paths only; commits to `feat/<wo-slug>`. |
+| `qa` | `run-wo.sh` | `qa` (`factory-qa`) | `QA_MODEL` | `skills/factory-qa/SKILL.md` | Writes/commits only `tests/acceptance/` on `VERDICT: PASS`; resets on `FAIL`. |
+| `review` | `run-wo.sh`, `lint-wiki.sh` | `review` (`factory-review`) | `REVIEW_MODEL` (`WIKI_MODEL` in `lint-wiki.sh`) | `skills/factory-review/SKILL.md` (or read-only wiki audit prompt) | Strictly read-only (`EACCES` everywhere; `pre-commit` blocks all commits). |
+| `wiki` | `ship-wo.sh`, `lint-wiki.sh --fix` | `wiki` (`factory-wiki`) | `WIKI_MODEL` | Orchestrator prompts + allowlisted `obsidian-wiki` skills | Writes only `$WIKI_DIR` Markdown directly (no `.env` or CLI binary); `ship-wo.sh` commits verified edits as `vscode`, while `lint-wiki.sh --fix` leaves edits unstaged for human review. |
+
+- **Dual-role `lint-wiki.sh`:** Default `lint-wiki.sh` runs under `FACTORY_ROLE=review` (`factory-review`) with `$WIKI_MODEL` so kernel permissions enforce a zero-write audit; `lint-wiki.sh --fix` runs under `FACTORY_ROLE=wiki` (`factory-wiki`) scoped strictly to `$WIKI_DIR`.
+- **Skill Discovery:** [.devcontainer/Dockerfile](.devcontainer/Dockerfile) installs [.devcontainer/skills.json](.devcontainer/skills.json) at `/etc/factory/skills.json` (symlinked into `/home/vscode/.gemini/config/skills.json` and into every stage's ephemeral `$STAGE_HOME/.gemini/config/skills.json` by `run-stage`). It registers `/opt/factory/skills` alongside the `include_only`-allowlisted `/opt/external-skills/obsidian-wiki/skills`, while `run-wo.sh` also passes explicit `${FACTORY_HOME}/skills/factory-*/SKILL.md` paths in stage prompts.
+
 ## Onboarding a Sibling Project
 
 1. Keep `factory-engine` in a sibling directory named `factory-engine` right next to `<your-project>` (referenced by [templates/devcontainer.json](templates/devcontainer.json)).
