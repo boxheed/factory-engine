@@ -111,4 +111,71 @@ elif (( skill_failed == 0 )); then
   pass "All ${skill_count} SKILL.md files have valid frontmatter"
 fi
 
+# 5. Check LF line endings and trailing newline on docs, skills, and templates
+DOC_FILES=()
+for pattern in \
+  "${ENGINE_ROOT}/AGENTS.md" \
+  "${ENGINE_ROOT}/README.md" \
+  "${ENGINE_ROOT}/docs/"*.md \
+  "${ENGINE_ROOT}/skills/"*/SKILL.md \
+  "${ENGINE_ROOT}/templates/"* \
+  "${ENGINE_ROOT}/tests/fixtures/sample-project/AGENTS.md" \
+  "${ENGINE_ROOT}/tests/fixtures/sample-project/docs/work-orders/TEMPLATE.md"; do
+  if [[ -f "$pattern" ]]; then
+    DOC_FILES+=("$pattern")
+  fi
+done
+
+doc_format_failed=0
+for f in "${DOC_FILES[@]}"; do
+  rel_doc="${f#"${ENGINE_ROOT}/"}"
+  if LC_ALL=C grep -q $'\r' "$f"; then
+    fail "CRLF line endings found in ${rel_doc}"
+    doc_format_failed=1
+  fi
+  if [[ ! -s "$f" ]] || [[ "$(tail -c 1 "$f" | wc -l)" -ne 1 ]]; then
+    fail "Missing trailing newline in ${rel_doc}"
+    doc_format_failed=1
+  fi
+done
+if (( ${#DOC_FILES[@]} == 0 )); then
+  fail "No doc/template files found for formatting check"
+elif (( doc_format_failed == 0 )); then
+  pass "All ${#DOC_FILES[@]} doc/skill/template files use LF endings and trailing newlines"
+fi
+
+# 6. Validate Work Order templates against plan-wo.sh / run-wo.sh / ship-wo.sh parser contract
+WO_TEMPLATES=(
+  "${ENGINE_ROOT}/templates/work-order-TEMPLATE.md"
+  "${ENGINE_ROOT}/tests/fixtures/sample-project/docs/work-orders/TEMPLATE.md"
+)
+WO_REQUIRED_MARKERS=(
+  'WO-000'
+  'feat/wo-000-short-name'
+  '^- \*\*Status:\*\* Draft$'
+  '^## Acceptance Criteria([[:space:]]|$)'
+  '^- \[ \]'
+  '^- \*\*`\./scripts/verify\.sh`:\*\*'
+  '^- \*\*`/factory-qa` Verdict:\*\*'
+  '^- \*\*`/factory-review` Verdict:\*\*'
+)
+wo_template_failed=0
+for tmpl in "${WO_TEMPLATES[@]}"; do
+  rel_tmpl="${tmpl#"${ENGINE_ROOT}/"}"
+  if [[ ! -f "$tmpl" ]]; then
+    fail "Missing Work Order template: ${rel_tmpl}"
+    wo_template_failed=1
+    continue
+  fi
+  for marker in "${WO_REQUIRED_MARKERS[@]}"; do
+    if ! grep -Eq "$marker" "$tmpl"; then
+      fail "${rel_tmpl} missing Work Order parser marker: ${marker}"
+      wo_template_failed=1
+    fi
+  done
+done
+if (( wo_template_failed == 0 )); then
+  pass "All ${#WO_TEMPLATES[@]} Work Order templates satisfy parser contract markers"
+fi
+
 finish_tests "lint"

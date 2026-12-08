@@ -42,7 +42,7 @@
 - **Container capabilities & `skills.json` (`.devcontainer/`, `templates/devcontainer.json`):** Changing `runArgs` capabilities or `.devcontainer/skills.json` structure requires updating `CapBnd` (`00000000200000c0`) and `jq '.entries | length == 2'` assertions in `tests/runtime-smoke-inner.sh`, plus `runArgs` in `tests/test-container.sh`.
 - **Work Order parser contract (`bin/plan-wo.sh`, `bin/run-wo.sh`, `bin/ship-wo.sh`):** Scripts match exact markers (`WO-000`, `feat/wo-000-short-name`, `- **Status:**`, `## Acceptance Criteria`, `- [ ]`, and `## Verification` bullet prefixes). Keep `skills/factory-plan/SKILL.md`, `templates/work-order-TEMPLATE.md`, and `tests/fixtures/sample-project/docs/work-orders/TEMPLATE.md` aligned.
 - **Shared `FACTORY_ROLE=review`:** Read-only `bin/lint-wiki.sh` also runs under `FACTORY_ROLE=review` (with `$WIKI_MODEL`). Test stubs for `review` must distinguish `factory-review` runs from `lint-wiki.sh` (e.g., by checking `$PROMPT_ARG`).
-- **Static lint scope (`tests/lint.sh`):** Scans `bin/*.sh`, `lib/*.sh`, `githooks/*`, `tests/*.sh`, `.devcontainer/install_packages`, `.devcontainer/run-stage`, and `skills/*/SKILL.md`. Add any new extensionless script to `SHELL_FILES`.
+- **Static lint scope (`tests/lint.sh`):** Scans `bin/*.sh`, `lib/*.sh`, `githooks/*`, `tests/*.sh`, `.devcontainer/install_packages`, `.devcontainer/run-stage` (for LF/syntax/`shellcheck`), `skills/*/SKILL.md` (frontmatter), doc/skill/template files (`AGENTS.md`, `README.md`, `docs/*.md`, `skills/*/SKILL.md`, `templates/*`, fixture docs for LF and trailing newlines), and Work Order templates (required parser markers). Add any new extensionless script to `SHELL_FILES`.
 
 ## Commits
 
