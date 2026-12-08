@@ -106,4 +106,83 @@ git -C "$WS4" bundle create "${OUTBOX4}/wo-001.bundle" main >/dev/null
 git -C "$HOST4" pull -q --ff-only "${OUTBOX4}/wo-001.bundle" main
 assert_file_exists "${HOST4}/feature.txt" "host repo pulls exported bundle cleanly with --ff-only"
 
+# 6. sync-from-host.sh: main, develop (active & explicit), ahead, diverged, and dirty guards
+SYNC_SCRIPT="${ENGINE_ROOT}/bin/sync-from-host.sh"
+TMP5="$(make_temp_dir)"
+HOST5="${TMP5}/repo"
+WS5="${TMP5}/workspace"
+mkdir -p "$WS5"
+make_clean_host_repo "$HOST5"
+git -C "$HOST5" checkout -q -b develop
+printf 'dev init\n' > "${HOST5}/dev.txt"
+git -C "$HOST5" add dev.txt
+git -C "$HOST5" commit -q -m "feat: init develop"
+git -C "$HOST5" checkout -q main
+FACTORY_HOOKS_DIR="${ENGINE_ROOT}/githooks" "$SETUP_SCRIPT" "$HOST5" "$WS5" >/dev/null 2>&1
+
+# 6a. Fast-forward current branch (main) when host moves ahead
+printf 'host main 2\n' >> "${HOST5}/README.md"
+git -C "$HOST5" add README.md
+git -C "$HOST5" commit -q -m "docs: host main 2"
+HOST5_MAIN2="$(git -C "$HOST5" rev-parse HEAD)"
+(cd "$WS5" && "$SYNC_SCRIPT" >/dev/null)
+assert_eq "$(git -C "$WS5" rev-parse main)" "$HOST5_MAIN2" "sync-from-host fast-forwards current branch (main)"
+if (cd "$WS5" && "$SYNC_SCRIPT" >/dev/null 2>&1); then
+  pass "sync-from-host succeeds idempotently when already up to date"
+else
+  fail "sync-from-host failed on up-to-date branch"
+fi
+
+# 6b. Explicit branch argument creates and fast-forwards develop while staying on main
+HOST5_DEV1="$(git -C "$HOST5" rev-parse develop)"
+(cd "$WS5" && "$SYNC_SCRIPT" develop >/dev/null)
+assert_eq "$(git -C "$WS5" rev-parse develop)" "$HOST5_DEV1" "sync-from-host <branch> creates local develop from host/develop"
+assert_eq "$(git -C "$WS5" symbolic-ref --short HEAD)" "main" "sync-from-host <branch> keeps HEAD on main"
+
+git -C "$HOST5" checkout -q develop
+printf 'dev 2\n' >> "${HOST5}/dev.txt"
+git -C "$HOST5" add dev.txt
+git -C "$HOST5" commit -q -m "feat: dev 2"
+HOST5_DEV2="$(git -C "$HOST5" rev-parse develop)"
+(cd "$WS5" && "$SYNC_SCRIPT" develop >/dev/null)
+assert_eq "$(git -C "$WS5" rev-parse develop)" "$HOST5_DEV2" "sync-from-host <branch> fast-forwards non-checked-out develop"
+
+# 6c. Default branch detection works when checked out on develop
+git -C "$WS5" checkout -q develop
+printf 'dev 3\n' >> "${HOST5}/dev.txt"
+git -C "$HOST5" add dev.txt
+git -C "$HOST5" commit -q -m "feat: dev 3"
+HOST5_DEV3="$(git -C "$HOST5" rev-parse develop)"
+(cd "$WS5" && "$SYNC_SCRIPT" >/dev/null)
+assert_eq "$(git -C "$WS5" rev-parse HEAD)" "$HOST5_DEV3" "sync-from-host defaults to active develop branch"
+
+# 6d. Refuses dirty working tree on checked-out branch
+printf 'dirty\n' >> "${WS5}/dev.txt"
+if (cd "$WS5" && "$SYNC_SCRIPT" >/dev/null 2>&1); then
+  fail "sync-from-host allowed dirty working tree"
+else
+  pass "sync-from-host rejects dirty working tree"
+fi
+git -C "$WS5" checkout -- dev.txt
+
+# 6e. Reports workspace ahead without failing
+printf 'ws ahead\n' >> "${WS5}/dev.txt"
+git -C "$WS5" add dev.txt
+git -C "$WS5" commit -q -m "feat: workspace ahead"
+WS5_AHEAD_SHA="$(git -C "$WS5" rev-parse HEAD)"
+AHEAD_OUT="$(cd "$WS5" && "$SYNC_SCRIPT")"
+assert_contains "$AHEAD_OUT" "ahead of 'host/develop'" "sync-from-host reports workspace ahead"
+assert_eq "$(git -C "$WS5" rev-parse HEAD)" "$WS5_AHEAD_SHA" "sync-from-host leaves ahead commits intact"
+
+# 6f. Refuses diverged branches cleanly without modifying HEAD
+printf 'host diverge\n' > "${HOST5}/host-only.txt"
+git -C "$HOST5" add host-only.txt
+git -C "$HOST5" commit -q -m "feat: host diverge"
+if (cd "$WS5" && "$SYNC_SCRIPT" >/dev/null 2>&1); then
+  fail "sync-from-host allowed diverged branch"
+else
+  pass "sync-from-host refuses diverged branches cleanly"
+fi
+assert_eq "$(git -C "$WS5" rev-parse HEAD)" "$WS5_AHEAD_SHA" "diverged refusal preserves workspace HEAD"
+
 finish_tests "test-workspace"

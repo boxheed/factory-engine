@@ -20,6 +20,7 @@ dev/
 │   │       └── maintenance.yml  # Weekly --no-cache rebuild, osv-scanner CVE scan & update alerts
 │   ├── bin/                     # On PATH inside container (/opt/factory/bin)
 │   │   ├── setup-workspace.sh   # Bootstraps /workspace by cloning read-only /repo
+│   │   ├── sync-from-host.sh    # Fast-forwards current (or named) branch from read-only host
 │   │   ├── plan-wo.sh           # Interactive Work Order creation & approval
 │   │   ├── run-wo.sh            # Role-isolated Build -> Verify -> QA -> Review pipeline
 │   │   ├── ship-wo.sh           # Human-gated merge, wiki compile, log archive & /outbox bundle
@@ -73,7 +74,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
    ```
 5. **Sync new host commits into `/workspace` & run upkeep:**
    ```bash
-   git fetch host && git merge --ff-only host/main
+   sync-from-host.sh            # fast-forwards current branch (e.g. main or develop) from host
    lint-wiki.sh                 # or lint-wiki.sh --fix
    check-updates.sh             # check agy, obsidian-wiki & base image freshness
    ```

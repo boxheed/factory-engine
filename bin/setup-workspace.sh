@@ -80,7 +80,7 @@ if [[ -e "${WORKSPACE_DIR}/.git" ]]; then
 
   git -C "$WORKSPACE_DIR" fetch --quiet host --prune || log "Note: could not fetch from '${HOST_REPO_DIR}'."
   factory_enforce_hooks_path "$WORKSPACE_DIR"
-  log "Workspace at '${WORKSPACE_DIR}' is already configured and synced with read-only remote 'host'."
+  log "Workspace at '${WORKSPACE_DIR}' is already configured and fetched refs from read-only remote 'host' (run 'sync-from-host.sh' to fast-forward your current branch)."
   exit 0
 fi
 

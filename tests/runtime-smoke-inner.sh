@@ -44,6 +44,8 @@ test "$(stat -c '%a' /home/vscode)" = "700"
 # System-wide Git hooks & PATH wiring
 test "$(git config --system --get core.hooksPath)" = "/opt/factory/githooks"
 command -v setup-workspace.sh >/dev/null
+command -v sync-from-host.sh >/dev/null
+sync-from-host.sh --help >/dev/null
 command -v run-wo.sh >/dev/null
 command -v check-updates.sh >/dev/null
 check-updates.sh --help >/dev/null
