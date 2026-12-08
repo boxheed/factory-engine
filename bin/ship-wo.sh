@@ -268,9 +268,7 @@ if [[ -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" && -d "$LOG_DIR" ]]; 
 fi
 
 echo "=== Cleaning up isolated clone, branch, and run logs ==="
-if [[ -f "${WORKTREE_DIR}/.git" ]]; then
-  "$_FACTORY_GIT_BIN" worktree remove "$WORKTREE_DIR"
-elif [[ -d "${WORKTREE_DIR}/.git" ]]; then
+if [[ -d "$WORKTREE_DIR" ]]; then
   factory_cleanup_stage_dir "$WORKTREE_DIR"
   find "$WORKTREE_DIR" ! -type l -user "$(id -un)" -exec chmod u+rwX {} + 2>/dev/null || true
   rm -rf "$WORKTREE_DIR"
@@ -292,11 +290,6 @@ fi
 # Ensure /outbox stays orchestrator-private when created/populated
 if [[ -d "$FACTORY_OUTBOX_DIR" && -O "$FACTORY_OUTBOX_DIR" ]]; then
   chmod 0700 "$FACTORY_OUTBOX_DIR" 2>/dev/null || true
-fi
-
-# Legacy read-write /repo sync (safe no-op in read-only /repo mode)
-if [[ -d /repo/.git && -w /repo/.git ]] && [[ -z "$(git -C /repo status --porcelain 2>/dev/null)" ]]; then
-  git -C /repo checkout --detach "$DEFAULT_BRANCH" >/dev/null 2>&1 || true
 fi
 
 echo "=== Shipped ${WO_ID} locally to ${DEFAULT_BRANCH} ==="

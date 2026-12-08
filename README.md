@@ -19,8 +19,7 @@ dev/
 │   │       ├── ci.yml           # Lint, unit/stub tests & Docker isolation smoke tests
 │   │       └── maintenance.yml  # Weekly --no-cache rebuild, osv-scanner CVE scan & update alerts
 │   ├── bin/                     # On PATH inside container (/opt/factory/bin)
-│   │   ├── setup-workspace.sh   # Primary bootstrap: clones read-only /repo into /workspace
-│   │   ├── setup-worktree.sh    # Legacy fallback: worktree mode when /repo is mounted read-write
+│   │   ├── setup-workspace.sh   # Bootstraps /workspace by cloning read-only /repo
 │   │   ├── plan-wo.sh           # Interactive Work Order creation & approval
 │   │   ├── run-wo.sh            # Role-isolated Build -> Verify -> QA -> Review pipeline
 │   │   ├── ship-wo.sh           # Human-gated merge, wiki compile, log archive & /outbox bundle
@@ -31,9 +30,7 @@ dev/
 │   ├── lib/
 │   │   └── common.sh            # Shared config, UID/Git guards, HMAC signing & harness boundary
 │   ├── githooks/                # System-wide core.hooksPath (/opt/factory/githooks)
-│   │   ├── pre-commit
-│   │   ├── post-commit
-│   │   └── post-merge
+│   │   └── pre-commit
 │   ├── skills/                  # First-party Ring-0 skills (factory-plan, build, qa, review)
 │   ├── templates/
 │   │   └── devcontainer.json    # Canonical consumer template for sibling projects
@@ -101,7 +98,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
 `factory-engine` includes its own self-hosting Linux devcontainer (`.devcontainer/devcontainer.json`, targeting the `engine-dev` stage with `shellcheck`).
 
 1. Open `factory-engine` in VS Code and run **Dev Containers: Reopen in Container**.
-2. Run the fast zero-token local lint & test suite (`shellcheck`, LF checks, `SKILL.md` frontmatter, `githooks`, `setup-workspace.sh`, `setup-worktree.sh`, and stub-`agy` end-to-end pipeline scenarios):
+2. Run the fast zero-token local lint & test suite (`shellcheck`, LF checks, `SKILL.md` frontmatter, `githooks`, `setup-workspace.sh`, and stub-`agy` end-to-end pipeline scenarios):
    ```bash
    ./tests/run-all.sh
    ```

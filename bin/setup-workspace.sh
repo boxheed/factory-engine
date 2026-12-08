@@ -2,7 +2,7 @@
 # Bootstrap an isolated Git clone on a fast Docker named volume (/workspace)
 # from a READ-ONLY host repository bind mount (/repo).
 #
-# Unlike setup-worktree.sh, this script NEVER writes to /repo or detaches host HEAD.
+# This script NEVER writes to /repo or detaches host HEAD.
 #
 # Usage: setup-workspace.sh [HOST_REPO_DIR] [WORKSPACE_DIR]
 
