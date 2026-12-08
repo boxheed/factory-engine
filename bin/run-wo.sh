@@ -177,27 +177,18 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       VERIFY_PREV_READ_PATH="${LOG_DIR}/verify.prev.log"
       QA_PREV_READ_PATH="${LOG_DIR}/qa.prev.log"
       REVIEW_PREV_READ_PATH="${LOG_DIR}/review.prev.log"
-      if factory_uid_isolation_enabled && [[ -f "${LOG_DIR}/verify.prev.log" || -f "${LOG_DIR}/qa.prev.log" || -f "${LOG_DIR}/review.prev.log" ]]; then
-        STAGE_BUILD_RETRY_DIR="$(mktemp -d /tmp/factory-retry-build-XXXXXX)"
-        chgrp factory-build "$STAGE_BUILD_RETRY_DIR"
-        chmod 0750 "$STAGE_BUILD_RETRY_DIR"
-        if [[ -f "${LOG_DIR}/verify.prev.log" ]]; then
-          cp "${LOG_DIR}/verify.prev.log" "${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
-          chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
-          chmod 0640 "${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
-          VERIFY_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
-        fi
-        if [[ -f "${LOG_DIR}/qa.prev.log" ]]; then
-          cp "${LOG_DIR}/qa.prev.log" "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
-          chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
-          chmod 0640 "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
-          QA_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
-        fi
-        if [[ -f "${LOG_DIR}/review.prev.log" ]]; then
-          cp "${LOG_DIR}/review.prev.log" "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
-          chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
-          chmod 0640 "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
-          REVIEW_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+      if factory_uid_isolation_enabled; then
+        STAGE_BUILD_RETRY_DIR="$(factory_stage_prepare_ro_dir build factory-retry-build "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log")"
+        if [[ -n "$STAGE_BUILD_RETRY_DIR" ]]; then
+          if [[ -f "${STAGE_BUILD_RETRY_DIR}/verify.prev.log" ]]; then
+            VERIFY_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
+          fi
+          if [[ -f "${STAGE_BUILD_RETRY_DIR}/qa.prev.log" ]]; then
+            QA_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+          fi
+          if [[ -f "${STAGE_BUILD_RETRY_DIR}/review.prev.log" ]]; then
+            REVIEW_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+          fi
         fi
       fi
 
@@ -248,13 +239,10 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     if (( ATTEMPTS > 1 )) && [[ -f "${LOG_DIR}/review.prev.log" ]]; then
       QA_REVIEW_PREV_PATH="${LOG_DIR}/review.prev.log"
       if factory_uid_isolation_enabled; then
-        STAGE_QA_RETRY_DIR="$(mktemp -d /tmp/factory-retry-qa-XXXXXX)"
-        chgrp factory-qa "$STAGE_QA_RETRY_DIR"
-        chmod 0750 "$STAGE_QA_RETRY_DIR"
-        cp "${LOG_DIR}/review.prev.log" "${STAGE_QA_RETRY_DIR}/review.prev.log"
-        chgrp factory-qa "${STAGE_QA_RETRY_DIR}/review.prev.log"
-        chmod 0640 "${STAGE_QA_RETRY_DIR}/review.prev.log"
-        QA_REVIEW_PREV_PATH="${STAGE_QA_RETRY_DIR}/review.prev.log"
+        STAGE_QA_RETRY_DIR="$(factory_stage_prepare_ro_dir qa factory-retry-qa "${LOG_DIR}/review.prev.log")"
+        if [[ -n "$STAGE_QA_RETRY_DIR" ]]; then
+          QA_REVIEW_PREV_PATH="${STAGE_QA_RETRY_DIR}/review.prev.log"
+        fi
       fi
       QA_PROMPT="${QA_PROMPT} Previous Review output is at ${QA_REVIEW_PREV_PATH}; address any QA or acceptance-test findings noted there."
     fi
@@ -288,21 +276,15 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     T0="$(date +%s)"
     REVIEW_VERIFY_LOG_PATH="${LOG_DIR}/verify.log"
     REVIEW_QA_LOG_PATH="${LOG_DIR}/qa.log"
-    if factory_uid_isolation_enabled && [[ -f "${LOG_DIR}/verify.log" || -f "${LOG_DIR}/qa.log" ]]; then
-      STAGE_REVIEW_LOGS_DIR="$(mktemp -d /tmp/factory-review-logs-XXXXXX)"
-      chgrp factory-review "$STAGE_REVIEW_LOGS_DIR"
-      chmod 0750 "$STAGE_REVIEW_LOGS_DIR"
-      if [[ -f "${LOG_DIR}/verify.log" ]]; then
-        cp "${LOG_DIR}/verify.log" "${STAGE_REVIEW_LOGS_DIR}/verify.log"
-        chgrp factory-review "${STAGE_REVIEW_LOGS_DIR}/verify.log"
-        chmod 0640 "${STAGE_REVIEW_LOGS_DIR}/verify.log"
-        REVIEW_VERIFY_LOG_PATH="${STAGE_REVIEW_LOGS_DIR}/verify.log"
-      fi
-      if [[ -f "${LOG_DIR}/qa.log" ]]; then
-        cp "${LOG_DIR}/qa.log" "${STAGE_REVIEW_LOGS_DIR}/qa.log"
-        chgrp factory-review "${STAGE_REVIEW_LOGS_DIR}/qa.log"
-        chmod 0640 "${STAGE_REVIEW_LOGS_DIR}/qa.log"
-        REVIEW_QA_LOG_PATH="${STAGE_REVIEW_LOGS_DIR}/qa.log"
+    if factory_uid_isolation_enabled; then
+      STAGE_REVIEW_LOGS_DIR="$(factory_stage_prepare_ro_dir review factory-review-logs "${LOG_DIR}/verify.log" "${LOG_DIR}/qa.log")"
+      if [[ -n "$STAGE_REVIEW_LOGS_DIR" ]]; then
+        if [[ -f "${STAGE_REVIEW_LOGS_DIR}/verify.log" ]]; then
+          REVIEW_VERIFY_LOG_PATH="${STAGE_REVIEW_LOGS_DIR}/verify.log"
+        fi
+        if [[ -f "${STAGE_REVIEW_LOGS_DIR}/qa.log" ]]; then
+          REVIEW_QA_LOG_PATH="${STAGE_REVIEW_LOGS_DIR}/qa.log"
+        fi
       fi
     fi
 

@@ -116,7 +116,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
 4. Optionally adjust build `args` in `<your-project>/.devcontainer/devcontainer.json`:
    - `INSTALL_JAVA` (`"true"` / `"false"`)
    - `INSTALL_PYTHON` (`"true"` / `"false"`)
-   - `OBSIDIAN_WIKI_REF` (pinned commit SHA of `https://github.com/Ar9av/obsidian-wiki.git`; base Node 22 image digest is pinned in `.devcontainer/Dockerfile`)
+   - `OBSIDIAN_WIKI_REPO` / `OBSIDIAN_WIKI_REF` (source Git URL and pinned commit SHA for external `obsidian-wiki` skills, defaulting to `https://github.com/Ar9av/obsidian-wiki.git`; base Node 22 image digest is pinned in `.devcontainer/Dockerfile`)
 5. Open `<your-project>` in VS Code and run **Dev Containers: Rebuild and Reopen in Container**.
 
 ## Developing and Testing `factory-engine`

@@ -450,7 +450,6 @@ factory_prepare_stage_perms() {
 factory_stage_prepare_handoff() {
   local role="$1"
   local prompt="$2"
-  shift 2
   local stage_user
   stage_user="$(factory_stage_user_for_role "$role")" || return 1
 
@@ -507,19 +506,41 @@ factory_stage_prepare_handoff() {
     fi
   fi
 
-  local ro_file
-  for ro_file in "$@"; do
-    [[ -f "$ro_file" ]] || continue
-    mkdir -p "${handoff_dir}/logs"
-    cp "$ro_file" "${handoff_dir}/logs/$(basename "$ro_file")"
+  printf '%s\n' "$handoff_dir"
+}
+
+factory_stage_prepare_ro_dir() {
+  local role="$1"
+  local prefix="$2"
+  shift 2
+  local stage_user
+  stage_user="$(factory_stage_user_for_role "$role")" || return 1
+
+  local -a existing_files=()
+  local f
+  for f in "$@"; do
+    if [[ -f "$f" ]]; then
+      existing_files+=("$f")
+    fi
   done
-  if [[ -d "${handoff_dir}/logs" ]]; then
-    chgrp -R "$stage_user" "${handoff_dir}/logs"
-    chmod 0750 "${handoff_dir}/logs"
-    chmod 0640 "${handoff_dir}/logs/"*
+  if (( ${#existing_files[@]} == 0 )); then
+    return 0
   fi
 
-  printf '%s\n' "$handoff_dir"
+  local ro_dir
+  ro_dir="$(mktemp -d "/tmp/${prefix}-XXXXXX")"
+  chgrp "$stage_user" "$ro_dir"
+  chmod 0750 "$ro_dir"
+
+  local dst
+  for f in "${existing_files[@]}"; do
+    dst="${ro_dir}/$(basename "$f")"
+    cp "$f" "$dst"
+    chgrp "$stage_user" "$dst"
+    chmod 0640 "$dst"
+  done
+
+  printf '%s\n' "$ro_dir"
 }
 
 factory_run_role() {
