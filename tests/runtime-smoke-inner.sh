@@ -121,6 +121,16 @@ assert_eacces() {
   fi
 }
 
+PROMPT_ARG=""
+prev_arg=""
+for arg in "$@"; do
+  if [[ "$prev_arg" == "-p" ]]; then
+    PROMPT_ARG="$arg"
+    break
+  fi
+  prev_arg="$arg"
+done
+
 case "${FACTORY_ROLE:-}" in
   build)
     test "$(id -un)" = "factory-build"
@@ -183,6 +193,35 @@ case "${FACTORY_ROLE:-}" in
     assert_eacces tests/acceptance/smoke-uid.sh
     assert_eacces .git/config
     assert_eacces review-write-probe.txt
+    if [[ "$PROMPT_ARG" == *"factory-review/SKILL.md"* ]]; then
+      if test -r /workspace/.worktrees/.logs/wo-001-smoke-uid/verify.log || test -r /workspace/.worktrees/.logs/wo-001-smoke-uid/qa.log; then
+        echo "ERROR: factory-review can read .worktrees/.logs directly!" >&2
+        exit 1
+      fi
+      verify_log_re='Deterministic verification \([^)]*\) output is at (/tmp/factory-review-logs-[^[:space:]]+/verify\.log)\.'
+      qa_log_re='Independent QA output is at (/tmp/factory-review-logs-[^[:space:]]+/qa\.log)\.'
+      if [[ ! "$PROMPT_ARG" =~ $verify_log_re ]]; then
+        echo "ERROR: review prompt missing staged verify.log path: ${PROMPT_ARG}" >&2
+        exit 1
+      fi
+      staged_verify_log="${BASH_REMATCH[1]}"
+      if [[ ! "$PROMPT_ARG" =~ $qa_log_re ]]; then
+        echo "ERROR: review prompt missing staged qa.log path: ${PROMPT_ARG}" >&2
+        exit 1
+      fi
+      staged_qa_log="${BASH_REMATCH[1]}"
+      test -r "$staged_verify_log"
+      test -r "$staged_qa_log"
+      grep -qF "[verify] sample project checks passed" "$staged_verify_log"
+      grep -qF "VERDICT: PASS" "$staged_qa_log"
+      assert_eacces "$staged_verify_log"
+      assert_eacces "$staged_qa_log"
+      review_logs_dir="$(dirname "$staged_verify_log")"
+      if touch "${review_logs_dir}/probe" 2>/dev/null; then
+        echo "ERROR: factory-review unexpectedly wrote inside '${review_logs_dir}'" >&2
+        exit 1
+      fi
+    fi
     echo "VERDICT: APPROVE"
     ;;
   wiki)
@@ -208,6 +247,10 @@ chmod 0755 "${SMOKE_STUB_DIR}/agy"
   test "$(stat -c '%a' /workspace/.worktrees/.logs/wo-001-smoke-uid)" = "700"
   test "$(stat -c '%a' /home/vscode/.factory/hmac.key)" = "600"
   test -f /workspace/.worktrees/.logs/wo-001-smoke-uid/trailers.txt.hmac
+  if compgen -G "/tmp/factory-review-logs-*" >/dev/null; then
+    echo "ERROR: /tmp/factory-review-logs-* directory leaked after run-wo.sh" >&2
+    exit 1
+  fi
   printf 'n\ny\nn\ny\n' | FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" ship-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
   test -f /outbox/wo-001-smoke-uid.bundle
   test -f /outbox/wo-001-smoke-uid-logs/trailers.txt

@@ -41,7 +41,7 @@ Before launching an agent stage, `factory_stage_prepare_handoff` ([lib/common.sh
 2. Copies only allowlisted interactive `agy` authentication paths from `/home/vscode` (`FACTORY_AUTH_COPY_PATHS`, default `.gemini/antigravity-cli:.gemini/oauth_creds.json:.gemini/google_accounts.json:.config/antigravity`), skipping symlinks and explicitly rejecting any path matching `*skills*`, `*rules*`, `*hooks*`, `*plugins*`, `*GEMINI.md*`, `*AGENTS.md*`, `*hmac*`, or `*.factory*`.
 3. Inside `run-stage`, the stage UID creates a fresh `STAGE_HOME` (`/tmp/factory-home-XXXXXX`, `0700`, wiped on exit), symlinks `/etc/factory/skills.json` into `$STAGE_HOME/.gemini/config/skills.json`, copies the handoff auth files (`0600`), writes a minimal `$STAGE_HOME/.gitconfig` trusting only the stage workdir, and runs `agy` with `HOME="$STAGE_HOME"`.
 
-Result: stages cannot read `/home/vscode` directly and **cannot persist rules, hooks, or prompt injections** across stages. On retries (`ATTEMPTS > 1`), `run-wo.sh` copies only `qa.prev.log` / `review.prev.log` into a temporary `0750` directory readable by the active stage UID instead of exposing `.worktrees/.logs/`.
+Result: stages cannot read `/home/vscode` directly and **cannot persist rules, hooks, or prompt injections** across stages. Instead of exposing `.worktrees/.logs/`, `run-wo.sh` copies only the specific read-only logs needed by each stage into temporary `0750` directories readable by the active stage UID (`verify.prev.log`, `qa.prev.log`, and `review.prev.log` on retries for `build`; `review.prev.log` on retries for `qa`; and `verify.log` and `qa.log` for `review`).
 
 ### Isolated Per-Work-Order Clones & Kernel Permissions
 

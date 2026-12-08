@@ -36,6 +36,15 @@ fi
 
 SCENARIO="${STUB_AGY_SCENARIO:-happy}"
 ROLE="${FACTORY_ROLE:-}"
+PROMPT_ARG=""
+prev_arg=""
+for arg in "$@"; do
+  if [[ "$prev_arg" == "-p" ]]; then
+    PROMPT_ARG="$arg"
+    break
+  fi
+  prev_arg="$arg"
+done
 
 case "$ROLE" in
   build)
@@ -176,6 +185,30 @@ SHIM
       lint_readonly_violation)
         printf '\n<!-- illegal edit -->\n' >> docs/wiki/index.md
         echo "Audit complete."
+        ;;
+      review_verify_logs)
+        verify_log_re='Deterministic verification \([^)]*\) output is at ([^[:space:]]+/verify\.log)\.'
+        qa_log_re='Independent QA output is at ([^[:space:]]+/qa\.log)\.'
+        if [[ ! "$PROMPT_ARG" =~ $verify_log_re ]]; then
+          echo "Missing verify.log path in review prompt: ${PROMPT_ARG}" >&2
+          exit 1
+        fi
+        verify_log="${BASH_REMATCH[1]}"
+        if [[ ! "$PROMPT_ARG" =~ $qa_log_re ]]; then
+          echo "Missing qa.log path in review prompt: ${PROMPT_ARG}" >&2
+          exit 1
+        fi
+        qa_log="${BASH_REMATCH[1]}"
+        if [[ ! -r "$verify_log" ]] || ! grep -q "verify passed" "$verify_log"; then
+          echo "Missing or invalid verify.log content at ${verify_log}" >&2
+          exit 1
+        fi
+        if [[ ! -r "$qa_log" ]] || ! grep -q "VERDICT: PASS" "$qa_log"; then
+          echo "Missing or invalid qa.log content at ${qa_log}" >&2
+          exit 1
+        fi
+        echo "Verified verify.log and qa.log."
+        echo "VERDICT: APPROVE"
         ;;
       *)
         echo "Looks clean and compliant."
@@ -688,5 +721,16 @@ else
   pass "run-wo.sh halts on BOUNDARY VIOLATION"
 fi
 assert_eq "$(cat "${PROJ_BV}/.worktrees/.logs/wo-001-bv-case/attempts")" "1" "BOUNDARY VIOLATION does not retry (1 attempt)"
+
+# --- Test 15: Review prompt receives verify.log and qa.log paths with expected contents ---
+TMP_RVL="$(make_temp_dir)"
+PROJ_RVL="${TMP_RVL}/proj"
+make_sample_project "$PROJ_RVL"
+(
+  cd "$PROJ_RVL"
+  printf 'y\n' | plan-wo.sh review-logs >/dev/null
+  STUB_AGY_SCENARIO=review_verify_logs run-wo.sh docs/work-orders/WO-001-review-logs.md >/dev/null
+)
+assert_file_exists "${PROJ_RVL}/.worktrees/.logs/wo-001-review-logs/trailers.txt" "run-wo.sh passes verify.log and qa.log to review"
 
 finish_tests "test-pipeline"

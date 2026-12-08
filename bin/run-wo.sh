@@ -120,10 +120,11 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
 
     STAGE_BUILD_RETRY_DIR=""
     STAGE_QA_RETRY_DIR=""
-    cleanup_retry_dirs() {
-      rm -rf "${STAGE_BUILD_RETRY_DIR:-}" "${STAGE_QA_RETRY_DIR:-}"
+    STAGE_REVIEW_LOGS_DIR=""
+    cleanup_stage_dirs() {
+      rm -rf "${STAGE_BUILD_RETRY_DIR:-}" "${STAGE_QA_RETRY_DIR:-}" "${STAGE_REVIEW_LOGS_DIR:-}"
     }
-    trap cleanup_retry_dirs EXIT
+    trap cleanup_stage_dirs EXIT
 
     if [[ ! -f "$WO_FILE" ]]; then
       echo "Error: ${WO_FILE} is not present in ${WORKTREE_DIR}." >&2
@@ -267,9 +268,38 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     echo "=== [4/4] INDEPENDENT REVIEW (Model: ${REVIEW_MODEL}) ==="
     PRE_REVIEW_SHA="$(factory_guard_git rev-parse HEAD)"
     T0="$(date +%s)"
+    REVIEW_VERIFY_LOG_PATH="${LOG_DIR}/verify.log"
+    REVIEW_QA_LOG_PATH="${LOG_DIR}/qa.log"
+    if factory_uid_isolation_enabled && [[ -f "${LOG_DIR}/verify.log" || -f "${LOG_DIR}/qa.log" ]]; then
+      STAGE_REVIEW_LOGS_DIR="$(mktemp -d /tmp/factory-review-logs-XXXXXX)"
+      chgrp factory-review "$STAGE_REVIEW_LOGS_DIR"
+      chmod 0750 "$STAGE_REVIEW_LOGS_DIR"
+      if [[ -f "${LOG_DIR}/verify.log" ]]; then
+        cp "${LOG_DIR}/verify.log" "${STAGE_REVIEW_LOGS_DIR}/verify.log"
+        chgrp factory-review "${STAGE_REVIEW_LOGS_DIR}/verify.log"
+        chmod 0640 "${STAGE_REVIEW_LOGS_DIR}/verify.log"
+        REVIEW_VERIFY_LOG_PATH="${STAGE_REVIEW_LOGS_DIR}/verify.log"
+      fi
+      if [[ -f "${LOG_DIR}/qa.log" ]]; then
+        cp "${LOG_DIR}/qa.log" "${STAGE_REVIEW_LOGS_DIR}/qa.log"
+        chgrp factory-review "${STAGE_REVIEW_LOGS_DIR}/qa.log"
+        chmod 0640 "${STAGE_REVIEW_LOGS_DIR}/qa.log"
+        REVIEW_QA_LOG_PATH="${STAGE_REVIEW_LOGS_DIR}/qa.log"
+      fi
+    fi
+
+    REVIEW_PROMPT="Consult ${WIKI_DIR}/index.md to check for architectural drift, then follow ${FACTORY_HOME}/skills/factory-review/SKILL.md for ${WO_FILE}."
+    if [[ -f "${LOG_DIR}/verify.log" ]]; then
+      REVIEW_PROMPT="${REVIEW_PROMPT} Deterministic verification (${VERIFY_CMD}) output is at ${REVIEW_VERIFY_LOG_PATH}."
+    fi
+    if [[ -f "${LOG_DIR}/qa.log" ]]; then
+      REVIEW_PROMPT="${REVIEW_PROMPT} Independent QA output is at ${REVIEW_QA_LOG_PATH}."
+    fi
+    REVIEW_PROMPT="${REVIEW_PROMPT} Your final line must be exactly 'VERDICT: APPROVE', 'VERDICT: REQUEST CHANGES', or 'VERDICT: BLOCK'."
+
     GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
     factory_run_role review "$REVIEW_MODEL" \
-      "Consult ${WIKI_DIR}/index.md to check for architectural drift, then follow ${FACTORY_HOME}/skills/factory-review/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: APPROVE', 'VERDICT: REQUEST CHANGES', or 'VERDICT: BLOCK'." \
+      "$REVIEW_PROMPT" \
       "${LOG_DIR}/review.log"
     REVIEW_ELAPSED="$(( $(date +%s) - T0 ))s"
 
