@@ -9,7 +9,7 @@ ARG USER_GID=1001
 ARG INSTALL_JAVA=true
 ARG INSTALL_PYTHON=true
 ARG OBSIDIAN_WIKI_REPO="https://github.com/Ar9av/obsidian-wiki.git"
-ARG OBSIDIAN_WIKI_REF="2083411aa873fff20106f0797b5e897a9df60677"
+ARG OBSIDIAN_WIKI_REF="eff344467d818fb19d7419571ccb6020c8299c39"
 
 RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
   && useradd -s /bin/bash --uid "${USER_UID}" --gid "${USER_GID}" -m "${USERNAME}" \
