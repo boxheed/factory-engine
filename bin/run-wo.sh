@@ -61,6 +61,23 @@ if [[ ! -f "$WO_FILE" ]]; then
   exit 1
 fi
 
+check_wo_status() {
+  local wo_path="$1"
+  local status
+  status="$(tr -d '\r' < "$wo_path" | awk '/^- \*\*Status:\*\*/ { sub(/^- \*\*Status:\*\*[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }')"
+  case "$status" in
+    Approved|"In Progress")
+      return 0
+      ;;
+    *)
+      echo "Error: Work Order '${wo_path}' has status '${status:-missing}' (expected 'Approved' or 'In Progress')." >&2
+      return 1
+      ;;
+  esac
+}
+
+check_wo_status "$WO_FILE"
+
 WO_SLUG="$(basename "$WO_FILE" .md | tr '[:upper:]' '[:lower:]')"
 BRANCH_NAME="feat/${WO_SLUG}"
 WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"
@@ -131,6 +148,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       echo "Commit the approved Work Order before running this script so the clone can see it." >&2
       exit 1
     fi
+    check_wo_status "$WO_FILE"
 
     ATTEMPT_FILE="${LOG_DIR}/attempts"
     ATTEMPTS=$(( $(cat "$ATTEMPT_FILE" 2>/dev/null || echo 0) + 1 ))

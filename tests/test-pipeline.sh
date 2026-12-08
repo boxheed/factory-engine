@@ -733,4 +733,47 @@ make_sample_project "$PROJ_RVL"
 )
 assert_file_exists "${PROJ_RVL}/.worktrees/.logs/wo-001-review-logs/trailers.txt" "run-wo.sh passes verify.log and qa.log to review"
 
+# --- Test 16: run-wo.sh pre-flight Work Order status check ---
+TMP_STAT="$(make_temp_dir)"
+PROJ_STAT="${TMP_STAT}/proj"
+make_sample_project "$PROJ_STAT"
+
+# 16a: Draft Work Order is rejected without creating a worktree
+(
+  cd "$PROJ_STAT"
+  printf 'n\n' | plan-wo.sh draft-case >/dev/null
+  git add docs/work-orders/WO-001-draft-case.md
+  git commit -q -m "docs(wo): draft WO-001"
+)
+if (cd "$PROJ_STAT" && STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-draft-case.md >/dev/null 2>&1); then
+  fail "run-wo.sh accepted Draft Work Order"
+else
+  pass "run-wo.sh rejects Draft Work Order"
+fi
+assert_dir_missing "${PROJ_STAT}/.worktrees/wo-001-draft-case" "Draft rejection skips worktree creation"
+
+# 16b: Done Work Order is rejected without creating a worktree
+(
+  cd "$PROJ_STAT"
+  sed -i -E 's/^(- \*\*Status:\*\*).*/\1 Done/' docs/work-orders/WO-001-draft-case.md
+  git add docs/work-orders/WO-001-draft-case.md
+  git commit -q -m "docs(wo): done WO-001"
+)
+if (cd "$PROJ_STAT" && STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-draft-case.md >/dev/null 2>&1); then
+  fail "run-wo.sh accepted Done Work Order"
+else
+  pass "run-wo.sh rejects Done Work Order"
+fi
+assert_dir_missing "${PROJ_STAT}/.worktrees/wo-001-draft-case" "Done rejection skips worktree creation"
+
+# 16c: In Progress Work Order is accepted and completes pipeline
+(
+  cd "$PROJ_STAT"
+  sed -i -E 's/^(- \*\*Status:\*\*).*/\1 In Progress/' docs/work-orders/WO-001-draft-case.md
+  git add docs/work-orders/WO-001-draft-case.md
+  git commit -q -m "docs(wo): resume WO-001"
+  STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-draft-case.md >/dev/null
+)
+assert_file_exists "${PROJ_STAT}/.worktrees/.logs/wo-001-draft-case/trailers.txt" "run-wo.sh accepts In Progress Work Order"
+
 finish_tests "test-pipeline"
