@@ -5,14 +5,55 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-if [[ $# -lt 1 ]]; then
-  echo "Usage: run-wo.sh <path-to-work-order>"
+MAX_ATTEMPTS="${FACTORY_MAX_ATTEMPTS:-3}"
+WO_ARG=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --max-attempts)
+      if [[ -z "${2:-}" ]]; then
+        echo "Error: --max-attempts requires a positive integer." >&2
+        exit 1
+      fi
+      MAX_ATTEMPTS="$2"
+      shift 2
+      ;;
+    --max-attempts=*)
+      MAX_ATTEMPTS="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: run-wo.sh [--max-attempts N] <path-to-work-order>"
+      echo "Example: run-wo.sh docs/work-orders/WO-001-csv-export.md"
+      exit 0
+      ;;
+    -*)
+      echo "Error: Unknown option: $1" >&2
+      exit 1
+      ;;
+    *)
+      if [[ -n "$WO_ARG" ]]; then
+        echo "Error: Unexpected argument: $1" >&2
+        exit 1
+      fi
+      WO_ARG="$1"
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "$WO_ARG" ]]; then
+  echo "Usage: run-wo.sh [--max-attempts N] <path-to-work-order>"
   echo "Example: run-wo.sh docs/work-orders/WO-001-csv-export.md"
   exit 1
 fi
 
+if [[ ! "$MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: --max-attempts must be a positive integer (got '${MAX_ATTEMPTS}')." >&2
+  exit 1
+fi
+
 REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
-WO_FILE="$(factory_repo_relpath "$REPO_ROOT" "$1")"
+WO_FILE="$(factory_repo_relpath "$REPO_ROOT" "$WO_ARG")"
 cd "$REPO_ROOT"
 
 if [[ ! -f "$WO_FILE" ]]; then
@@ -26,6 +67,7 @@ WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"
 LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
 TRAILERS_FILE="${LOG_DIR}/trailers.txt"
 TRAILERS_SIG_FILE="${TRAILERS_FILE}.hmac"
+RETRY_SENTINEL="${LOG_DIR}/.retryable"
 
 factory_validate_models "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"
 
@@ -46,8 +88,8 @@ fi
 # The verification record is only trusted if THIS run writes it on full success.
 # Drop any record from a previous run up front, and drop anything an agent may have
 # written into LOG_DIR mid-run if the pipeline exits unsuccessfully.
-rm -f "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"
-trap 'rc=$?; if (( rc != 0 )); then rm -f "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"; fi' EXIT
+rm -f "$TRAILERS_FILE" "$TRAILERS_SIG_FILE" "$RETRY_SENTINEL"
+trap 'rc=$?; rm -f "$RETRY_SENTINEL"; if (( rc != 0 )); then rm -f "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"; fi' EXIT
 if [[ ! -d "$WORKTREE_DIR" ]]; then
   "$_FACTORY_GIT_BIN" clone --quiet --local --no-hardlinks "$REPO_ROOT" "$WORKTREE_DIR"
   "$_FACTORY_GIT_BIN" -C "$WORKTREE_DIR" config core.sharedRepository group
@@ -67,161 +109,186 @@ if [[ ! -d "$WORKTREE_DIR" ]]; then
   fi
 fi
 
-(
-  cd "$WORKTREE_DIR"
-  factory_enforce_hooks_path
+for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
+  rm -f "$RETRY_SENTINEL"
+  ATTEMPT_RC=0
+  set +e
+  (
+    set -euo pipefail
+    cd "$WORKTREE_DIR"
+    factory_enforce_hooks_path
 
-  STAGE_BUILD_RETRY_DIR=""
-  STAGE_QA_RETRY_DIR=""
-  cleanup_retry_dirs() {
-    rm -rf "${STAGE_BUILD_RETRY_DIR:-}" "${STAGE_QA_RETRY_DIR:-}"
-  }
-  trap cleanup_retry_dirs EXIT
+    STAGE_BUILD_RETRY_DIR=""
+    STAGE_QA_RETRY_DIR=""
+    cleanup_retry_dirs() {
+      rm -rf "${STAGE_BUILD_RETRY_DIR:-}" "${STAGE_QA_RETRY_DIR:-}"
+    }
+    trap cleanup_retry_dirs EXIT
 
-  if [[ ! -f "$WO_FILE" ]]; then
-    echo "Error: ${WO_FILE} is not present in ${WORKTREE_DIR}." >&2
-    echo "Commit the approved Work Order before running this script so the clone can see it." >&2
-    exit 1
-  fi
-
-  ATTEMPT_FILE="${LOG_DIR}/attempts"
-  ATTEMPTS=$(( $(cat "$ATTEMPT_FILE" 2>/dev/null || echo 0) + 1 ))
-  echo "$ATTEMPTS" > "$ATTEMPT_FILE"
-
-  PIPELINE_START="$(date +%s)"
-  PRE_BUILD_SHA="$(factory_guard_git rev-parse HEAD)"
-
-  echo "=== [1/4] BUILD (Attempt: ${ATTEMPTS} | Model: ${BUILD_MODEL}) ==="
-  T0="$(date +%s)"
-  PROTECTED_LIST="$(printf '%s, ' "${FACTORY_PROTECTED_PATHS[@]}")"
-  PROTECTED_LIST="${PROTECTED_LIST%, }"
-  BUILD_PROMPT="Consult ${WIKI_DIR}/index.md for relevant project context first, then follow ${FACTORY_HOME}/skills/factory-build/SKILL.md for ${WO_FILE}. Do not modify protected paths (${PROTECTED_LIST}). Do not ask follow-up questions."
-  if (( ATTEMPTS > 1 )); then
-    rm -f "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log"
-    if [[ -f "${LOG_DIR}/qa.log" ]]; then
-      mv "${LOG_DIR}/qa.log" "${LOG_DIR}/qa.prev.log"
-    fi
-    if [[ -f "${LOG_DIR}/review.log" ]]; then
-      mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
+    if [[ ! -f "$WO_FILE" ]]; then
+      echo "Error: ${WO_FILE} is not present in ${WORKTREE_DIR}." >&2
+      echo "Commit the approved Work Order before running this script so the clone can see it." >&2
+      exit 1
     fi
 
-    QA_PREV_READ_PATH="${LOG_DIR}/qa.prev.log"
-    REVIEW_PREV_READ_PATH="${LOG_DIR}/review.prev.log"
-    if factory_uid_isolation_enabled && [[ -f "${LOG_DIR}/qa.prev.log" || -f "${LOG_DIR}/review.prev.log" ]]; then
-      STAGE_BUILD_RETRY_DIR="$(mktemp -d /tmp/factory-retry-build-XXXXXX)"
-      chgrp factory-build "$STAGE_BUILD_RETRY_DIR"
-      chmod 0750 "$STAGE_BUILD_RETRY_DIR"
+    ATTEMPT_FILE="${LOG_DIR}/attempts"
+    ATTEMPTS=$(( $(cat "$ATTEMPT_FILE" 2>/dev/null || echo 0) + 1 ))
+    echo "$ATTEMPTS" > "$ATTEMPT_FILE"
+
+    PIPELINE_START="$(date +%s)"
+    PRE_BUILD_SHA="$(factory_guard_git rev-parse HEAD)"
+
+    echo "=== [1/4] BUILD (Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${BUILD_MODEL}) ==="
+    T0="$(date +%s)"
+    PROTECTED_LIST="$(printf '%s, ' "${FACTORY_PROTECTED_PATHS[@]}")"
+    PROTECTED_LIST="${PROTECTED_LIST%, }"
+    BUILD_PROMPT="Consult ${WIKI_DIR}/index.md for relevant project context first, then follow ${FACTORY_HOME}/skills/factory-build/SKILL.md for ${WO_FILE}. Do not modify protected paths (${PROTECTED_LIST}). Do not ask follow-up questions."
+    if (( ATTEMPTS > 1 )); then
+      rm -f "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log"
+      if [[ -f "${LOG_DIR}/verify.log" ]]; then
+        mv "${LOG_DIR}/verify.log" "${LOG_DIR}/verify.prev.log"
+      fi
+      if [[ -f "${LOG_DIR}/qa.log" ]]; then
+        mv "${LOG_DIR}/qa.log" "${LOG_DIR}/qa.prev.log"
+      fi
+      if [[ -f "${LOG_DIR}/review.log" ]]; then
+        mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
+      fi
+
+      VERIFY_PREV_READ_PATH="${LOG_DIR}/verify.prev.log"
+      QA_PREV_READ_PATH="${LOG_DIR}/qa.prev.log"
+      REVIEW_PREV_READ_PATH="${LOG_DIR}/review.prev.log"
+      if factory_uid_isolation_enabled && [[ -f "${LOG_DIR}/verify.prev.log" || -f "${LOG_DIR}/qa.prev.log" || -f "${LOG_DIR}/review.prev.log" ]]; then
+        STAGE_BUILD_RETRY_DIR="$(mktemp -d /tmp/factory-retry-build-XXXXXX)"
+        chgrp factory-build "$STAGE_BUILD_RETRY_DIR"
+        chmod 0750 "$STAGE_BUILD_RETRY_DIR"
+        if [[ -f "${LOG_DIR}/verify.prev.log" ]]; then
+          cp "${LOG_DIR}/verify.prev.log" "${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
+          chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
+          chmod 0640 "${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
+          VERIFY_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
+        fi
+        if [[ -f "${LOG_DIR}/qa.prev.log" ]]; then
+          cp "${LOG_DIR}/qa.prev.log" "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+          chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+          chmod 0640 "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+          QA_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+        fi
+        if [[ -f "${LOG_DIR}/review.prev.log" ]]; then
+          cp "${LOG_DIR}/review.prev.log" "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+          chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+          chmod 0640 "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+          REVIEW_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+        fi
+      fi
+
+      EXTRA_CONTEXT=""
       if [[ -f "${LOG_DIR}/qa.prev.log" ]]; then
-        cp "${LOG_DIR}/qa.prev.log" "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
-        chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
-        chmod 0640 "${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
-        QA_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+        EXTRA_CONTEXT+=" Previous QA output is at ${QA_PREV_READ_PATH}."
       fi
       if [[ -f "${LOG_DIR}/review.prev.log" ]]; then
-        cp "${LOG_DIR}/review.prev.log" "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
-        chgrp factory-build "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
-        chmod 0640 "${STAGE_BUILD_RETRY_DIR}/review.prev.log"
-        REVIEW_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+        EXTRA_CONTEXT+=" Previous Review output is at ${REVIEW_PREV_READ_PATH}."
+      fi
+      if [[ -z "$EXTRA_CONTEXT" && -f "${LOG_DIR}/verify.prev.log" ]]; then
+        EXTRA_CONTEXT=" Previous verify.sh sensor output is at ${VERIFY_PREV_READ_PATH}."
+      fi
+      if [[ -n "$EXTRA_CONTEXT" ]]; then
+        BUILD_PROMPT="${BUILD_PROMPT}${EXTRA_CONTEXT} Read the previous failure logs and resolve all reported defects."
       fi
     fi
+    GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
+    factory_run_role build "$BUILD_MODEL" "$BUILD_PROMPT" "${LOG_DIR}/build.log"
+    BUILD_ELAPSED="$(( $(date +%s) - T0 ))s"
 
-    EXTRA_CONTEXT=""
-    if [[ -f "${LOG_DIR}/qa.prev.log" ]]; then
-      EXTRA_CONTEXT+=" Previous QA output is at ${QA_PREV_READ_PATH}."
+    factory_assert_stage_integrity . "$PRE_BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-build"
+    factory_assert_scope "$PRE_BUILD_SHA" "/factory-build" deny "${FACTORY_PROTECTED_PATHS[@]}"
+
+    BUILD_DIRTY="$(factory_guard_git status --porcelain)"
+    if [[ -n "$BUILD_DIRTY" ]]; then
+      echo "ERROR: /factory-build left uncommitted or untracked files in the worktree:" >&2
+      echo "$BUILD_DIRTY" >&2
+      exit 1
     fi
-    if [[ -f "${LOG_DIR}/review.prev.log" ]]; then
-      EXTRA_CONTEXT+=" Previous Review output is at ${REVIEW_PREV_READ_PATH}."
+
+    BUILD_SHA="$(factory_guard_git rev-parse HEAD)"
+
+    echo "=== [2/4] SENSOR (Deterministic ${VERIFY_CMD}) ==="
+    T0="$(date +%s)"
+    if bash -c "$VERIFY_CMD" | tee "${LOG_DIR}/verify.log"; then
+      VERIFY_ELAPSED="$(( $(date +%s) - T0 ))s"
+      VERIFY_STATUS="PASS (${VERIFY_ELAPSED})"
+    else
+      echo "SENSOR FAILED. Inspect ${LOG_DIR}/verify.log." >&2
+      : > "$RETRY_SENTINEL"
+      exit 1
     fi
-    if [[ -n "$EXTRA_CONTEXT" ]]; then
-      BUILD_PROMPT="${BUILD_PROMPT}${EXTRA_CONTEXT} Read the previous failure logs and resolve all reported defects."
+
+    echo "=== [3/4] INDEPENDENT QA (Model: ${QA_MODEL}) ==="
+    T0="$(date +%s)"
+    QA_PROMPT="Follow ${FACTORY_HOME}/skills/factory-qa/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: PASS' or 'VERDICT: FAIL'."
+    if (( ATTEMPTS > 1 )) && [[ -f "${LOG_DIR}/review.prev.log" ]]; then
+      QA_REVIEW_PREV_PATH="${LOG_DIR}/review.prev.log"
+      if factory_uid_isolation_enabled; then
+        STAGE_QA_RETRY_DIR="$(mktemp -d /tmp/factory-retry-qa-XXXXXX)"
+        chgrp factory-qa "$STAGE_QA_RETRY_DIR"
+        chmod 0750 "$STAGE_QA_RETRY_DIR"
+        cp "${LOG_DIR}/review.prev.log" "${STAGE_QA_RETRY_DIR}/review.prev.log"
+        chgrp factory-qa "${STAGE_QA_RETRY_DIR}/review.prev.log"
+        chmod 0640 "${STAGE_QA_RETRY_DIR}/review.prev.log"
+        QA_REVIEW_PREV_PATH="${STAGE_QA_RETRY_DIR}/review.prev.log"
+      fi
+      QA_PROMPT="${QA_PROMPT} Previous Review output is at ${QA_REVIEW_PREV_PATH}; address any QA or acceptance-test findings noted there."
     fi
-  fi
-  GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
-  factory_run_role build "$BUILD_MODEL" "$BUILD_PROMPT" "${LOG_DIR}/build.log"
-  BUILD_ELAPSED="$(( $(date +%s) - T0 ))s"
+    GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
+    factory_run_role qa "$QA_MODEL" "$QA_PROMPT" "${LOG_DIR}/qa.log"
+    QA_ELAPSED="$(( $(date +%s) - T0 ))s"
 
-  factory_assert_stage_integrity . "$PRE_BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-build"
-  factory_assert_scope "$PRE_BUILD_SHA" "/factory-build" deny "${FACTORY_PROTECTED_PATHS[@]}"
+    factory_assert_stage_integrity . "$BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-qa"
+    factory_assert_scope "$BUILD_SHA" "/factory-qa" allow tests/acceptance
 
-  BUILD_DIRTY="$(factory_guard_git status --porcelain)"
-  if [[ -n "$BUILD_DIRTY" ]]; then
-    echo "ERROR: /factory-build left uncommitted or untracked files in the worktree:" >&2
-    echo "$BUILD_DIRTY" >&2
-    exit 1
-  fi
-
-  BUILD_SHA="$(factory_guard_git rev-parse HEAD)"
-
-  echo "=== [2/4] SENSOR (Deterministic ${VERIFY_CMD}) ==="
-  T0="$(date +%s)"
-  if bash -c "$VERIFY_CMD" | tee "${LOG_DIR}/verify.log"; then
-    VERIFY_ELAPSED="$(( $(date +%s) - T0 ))s"
-    VERIFY_STATUS="PASS (${VERIFY_ELAPSED})"
-  else
-    echo "SENSOR FAILED. Inspect ${LOG_DIR}/verify.log." >&2
-    exit 1
-  fi
-
-  echo "=== [3/4] INDEPENDENT QA (Model: ${QA_MODEL}) ==="
-  T0="$(date +%s)"
-  QA_PROMPT="Follow ${FACTORY_HOME}/skills/factory-qa/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: PASS' or 'VERDICT: FAIL'."
-  if (( ATTEMPTS > 1 )) && [[ -f "${LOG_DIR}/review.prev.log" ]]; then
-    QA_REVIEW_PREV_PATH="${LOG_DIR}/review.prev.log"
-    if factory_uid_isolation_enabled; then
-      STAGE_QA_RETRY_DIR="$(mktemp -d /tmp/factory-retry-qa-XXXXXX)"
-      chgrp factory-qa "$STAGE_QA_RETRY_DIR"
-      chmod 0750 "$STAGE_QA_RETRY_DIR"
-      cp "${LOG_DIR}/review.prev.log" "${STAGE_QA_RETRY_DIR}/review.prev.log"
-      chgrp factory-qa "${STAGE_QA_RETRY_DIR}/review.prev.log"
-      chmod 0640 "${STAGE_QA_RETRY_DIR}/review.prev.log"
-      QA_REVIEW_PREV_PATH="${STAGE_QA_RETRY_DIR}/review.prev.log"
+    QA_VERDICT="$(factory_extract_verdict "${LOG_DIR}/qa.log")"
+    if [[ "$QA_VERDICT" != "PASS" ]]; then
+      factory_guard_git reset --hard --quiet "$BUILD_SHA" 2>/dev/null || true
+      factory_guard_git clean -fd --quiet -- tests/acceptance 2>/dev/null || true
+      echo "QA did not pass (got: '${QA_VERDICT:-NONE}'). Inspect ${LOG_DIR}/qa.log." >&2
+      if [[ "$QA_VERDICT" == "FAIL" ]]; then
+        : > "$RETRY_SENTINEL"
+      fi
+      exit 1
     fi
-    QA_PROMPT="${QA_PROMPT} Previous Review output is at ${QA_REVIEW_PREV_PATH}; address any QA or acceptance-test findings noted there."
-  fi
-  GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
-  factory_run_role qa "$QA_MODEL" "$QA_PROMPT" "${LOG_DIR}/qa.log"
-  QA_ELAPSED="$(( $(date +%s) - T0 ))s"
 
-  factory_assert_stage_integrity . "$BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-qa"
-  factory_assert_scope "$BUILD_SHA" "/factory-qa" allow tests/acceptance
+    QA_UNCOMMITTED="$(factory_guard_git status --porcelain)"
+    if [[ -n "$QA_UNCOMMITTED" ]]; then
+      echo "ERROR: /factory-qa passed but left uncommitted files in tests/acceptance/:" >&2
+      echo "$QA_UNCOMMITTED" >&2
+      exit 1
+    fi
 
-  QA_VERDICT="$(factory_extract_verdict "${LOG_DIR}/qa.log")"
-  if [[ "$QA_VERDICT" != "PASS" ]]; then
-    factory_guard_git reset --hard --quiet "$BUILD_SHA" 2>/dev/null || true
-    factory_guard_git clean -fd --quiet -- tests/acceptance 2>/dev/null || true
-    echo "QA did not pass (got: '${QA_VERDICT:-NONE}'). Inspect ${LOG_DIR}/qa.log." >&2
-    exit 1
-  fi
+    echo "=== [4/4] INDEPENDENT REVIEW (Model: ${REVIEW_MODEL}) ==="
+    PRE_REVIEW_SHA="$(factory_guard_git rev-parse HEAD)"
+    T0="$(date +%s)"
+    GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
+    factory_run_role review "$REVIEW_MODEL" \
+      "Consult ${WIKI_DIR}/index.md to check for architectural drift, then follow ${FACTORY_HOME}/skills/factory-review/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: APPROVE', 'VERDICT: REQUEST CHANGES', or 'VERDICT: BLOCK'." \
+      "${LOG_DIR}/review.log"
+    REVIEW_ELAPSED="$(( $(date +%s) - T0 ))s"
 
-  QA_UNCOMMITTED="$(factory_guard_git status --porcelain)"
-  if [[ -n "$QA_UNCOMMITTED" ]]; then
-    echo "ERROR: /factory-qa passed but left uncommitted files in tests/acceptance/:" >&2
-    echo "$QA_UNCOMMITTED" >&2
-    exit 1
-  fi
+    factory_assert_stage_integrity . "$PRE_REVIEW_SHA" "$GIT_CFG_BEFORE" "/factory-review"
+    factory_assert_scope "$PRE_REVIEW_SHA" "/factory-review" readonly
 
-  echo "=== [4/4] INDEPENDENT REVIEW (Model: ${REVIEW_MODEL}) ==="
-  PRE_REVIEW_SHA="$(factory_guard_git rev-parse HEAD)"
-  T0="$(date +%s)"
-  GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
-  factory_run_role review "$REVIEW_MODEL" \
-    "Consult ${WIKI_DIR}/index.md to check for architectural drift, then follow ${FACTORY_HOME}/skills/factory-review/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: APPROVE', 'VERDICT: REQUEST CHANGES', or 'VERDICT: BLOCK'." \
-    "${LOG_DIR}/review.log"
-  REVIEW_ELAPSED="$(( $(date +%s) - T0 ))s"
+    REVIEW_VERDICT="$(factory_extract_verdict "${LOG_DIR}/review.log")"
+    if [[ "$REVIEW_VERDICT" != "APPROVE" ]]; then
+      echo "Review did not approve (got: '${REVIEW_VERDICT:-NONE}'). Inspect ${LOG_DIR}/review.log." >&2
+      if [[ "$REVIEW_VERDICT" == "REQUEST CHANGES" ]]; then
+        : > "$RETRY_SENTINEL"
+      fi
+      exit 1
+    fi
 
-  factory_assert_stage_integrity . "$PRE_REVIEW_SHA" "$GIT_CFG_BEFORE" "/factory-review"
-  factory_assert_scope "$PRE_REVIEW_SHA" "/factory-review" readonly
+    TOTAL_ELAPSED="$(( $(date +%s) - PIPELINE_START ))s"
+    VERIFIED_SHA="$(factory_guard_git rev-parse --short HEAD)"
 
-  REVIEW_VERDICT="$(factory_extract_verdict "${LOG_DIR}/review.log")"
-  if [[ "$REVIEW_VERDICT" != "APPROVE" ]]; then
-    echo "Review did not approve (got: '${REVIEW_VERDICT:-NONE}'). Inspect ${LOG_DIR}/review.log." >&2
-    exit 1
-  fi
-
-  TOTAL_ELAPSED="$(( $(date +%s) - PIPELINE_START ))s"
-  VERIFIED_SHA="$(factory_guard_git rev-parse --short HEAD)"
-
-  cat <<EOF > "$TRAILERS_FILE"
+    cat <<EOF > "$TRAILERS_FILE"
 Work-Order: ${WO_FILE}
 Verified-Commit: ${VERIFIED_SHA}
 Factory-Attempts: ${ATTEMPTS}
@@ -234,8 +301,26 @@ Review-Verdict: ${REVIEW_VERDICT}
 Stage-Durations: build=${BUILD_ELAPSED} verify=${VERIFY_ELAPSED} qa=${QA_ELAPSED} review=${REVIEW_ELAPSED} total=${TOTAL_ELAPSED}
 Factory-Timestamp: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 EOF
-  factory_sign_file_hmac "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"
-)
+    factory_sign_file_hmac "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"
+  )
+  ATTEMPT_RC=$?
+  set -e
+
+  if (( ATTEMPT_RC == 0 )); then
+    break
+  elif [[ -f "$RETRY_SENTINEL" ]]; then
+    rm -f "$RETRY_SENTINEL"
+    if (( RUN_ITER < MAX_ATTEMPTS )); then
+      echo "=== Retrying (${RUN_ITER}/${MAX_ATTEMPTS} failed with retryable defect; starting next attempt) ==="
+      continue
+    fi
+    echo "=== CIRCUIT BREAKER: exhausted ${MAX_ATTEMPTS} attempt(s) without passing. Inspect ${LOG_DIR}/ ===" >&2
+    exit 1
+  else
+    echo "=== HALT: Non-retryable failure (exit ${ATTEMPT_RC}); aborting without further retries. ===" >&2
+    exit "$ATTEMPT_RC"
+  fi
+done
 
 # Publish verified branch back to the main repository clone so ship-wo.sh can inspect and merge it
 "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" fetch --quiet --force "$WORKTREE_DIR" "refs/heads/${BRANCH_NAME}:refs/heads/${BRANCH_NAME}"

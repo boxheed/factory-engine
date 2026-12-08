@@ -128,6 +128,27 @@ SHIM
         echo "VERDICT: PASS"
         echo "Wait, actually failed"
         ;;
+      qa_fail_then_pass)
+        local_count=0
+        if [[ -n "${STUB_COUNTER_FILE:-}" && -f "$STUB_COUNTER_FILE" ]]; then
+          local_count="$(cat "$STUB_COUNTER_FILE")"
+        fi
+        local_count=$(( local_count + 1 ))
+        if [[ -n "${STUB_COUNTER_FILE:-}" ]]; then
+          printf '%s\n' "$local_count" > "$STUB_COUNTER_FILE"
+        fi
+        if (( local_count == 1 )); then
+          echo "Defect found on attempt 1"
+          echo "VERDICT: FAIL"
+        else
+          mkdir -p tests/acceptance
+          printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/wo001.sh
+          git add tests/acceptance/wo001.sh
+          git commit -q -m "test(qa): add acceptance test"
+          echo "All acceptance checks passed on attempt ${local_count}."
+          echo "VERDICT: PASS"
+        fi
+        ;;
       *)
         mkdir -p tests/acceptance
         printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/wo001.sh
@@ -147,6 +168,10 @@ SHIM
       review_reject)
         echo "Issue: missing edge case handling."
         echo "VERDICT: REQUEST CHANGES"
+        ;;
+      review_block)
+        echo "Security/architectural block: requires human clarification."
+        echo "VERDICT: BLOCK"
         ;;
       lint_readonly_violation)
         printf '\n<!-- illegal edit -->\n' >> docs/wiki/index.md
@@ -317,9 +342,9 @@ run_failure_case() {
     cd "$proj_case"
     printf 'y\n' | plan-wo.sh test-guard >/dev/null
     if [[ -n "$extra_env" ]]; then
-      env "$extra_env" STUB_AGY_SCENARIO="$scenario" run-wo.sh docs/work-orders/WO-001-test-guard.md >/dev/null 2>&1
+      env "$extra_env" FACTORY_MAX_ATTEMPTS=1 STUB_AGY_SCENARIO="$scenario" run-wo.sh docs/work-orders/WO-001-test-guard.md >/dev/null 2>&1
     else
-      STUB_AGY_SCENARIO="$scenario" run-wo.sh docs/work-orders/WO-001-test-guard.md >/dev/null 2>&1
+      FACTORY_MAX_ATTEMPTS=1 STUB_AGY_SCENARIO="$scenario" run-wo.sh docs/work-orders/WO-001-test-guard.md >/dev/null 2>&1
     fi
   ) || rc=$?
   if (( rc != 0 )); then
@@ -348,7 +373,7 @@ make_sample_project "$PROJ_RETRY"
 (
   cd "$PROJ_RETRY"
   printf 'y\n' | plan-wo.sh retry-case >/dev/null
-  STUB_AGY_SCENARIO=qa_fail run-wo.sh docs/work-orders/WO-001-retry-case.md >/dev/null 2>&1 || true
+  FACTORY_MAX_ATTEMPTS=1 STUB_AGY_SCENARIO=qa_fail run-wo.sh docs/work-orders/WO-001-retry-case.md >/dev/null 2>&1 || true
   STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-retry-case.md >/dev/null
 )
 assert_file_exists "${PROJ_RETRY}/.worktrees/.logs/wo-001-retry-case/qa.prev.log" "retry rotates previous qa.log to qa.prev.log"
@@ -373,7 +398,7 @@ STALE_TRAILERS="${PROJ_STALE}/.worktrees/.logs/wo-001-stale-case/trailers.txt"
   STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-stale-case.md >/dev/null
 )
 assert_file_exists "$STALE_TRAILERS" "happy run writes trailers.txt"
-(cd "$PROJ_STALE" && STUB_AGY_SCENARIO=qa_fail run-wo.sh docs/work-orders/WO-001-stale-case.md >/dev/null 2>&1) || true
+(cd "$PROJ_STALE" && FACTORY_MAX_ATTEMPTS=1 STUB_AGY_SCENARIO=qa_fail run-wo.sh docs/work-orders/WO-001-stale-case.md >/dev/null 2>&1) || true
 if [[ ! -e "$STALE_TRAILERS" ]]; then
   pass "failed re-run removes stale trailers.txt from previous success"
 else
@@ -465,7 +490,7 @@ make_sample_project "$PROJ_QA_RST"
 if (
   cd "$PROJ_QA_RST"
   printf 'y\n' | plan-wo.sh qa-reset-case >/dev/null
-  STUB_AGY_SCENARIO=qa_fail_with_commit run-wo.sh docs/work-orders/WO-001-qa-reset-case.md >/dev/null 2>&1
+  FACTORY_MAX_ATTEMPTS=1 STUB_AGY_SCENARIO=qa_fail_with_commit run-wo.sh docs/work-orders/WO-001-qa-reset-case.md >/dev/null 2>&1
 ); then
   fail "run-wo.sh unexpectedly passed qa_fail_with_commit"
 else
@@ -572,5 +597,96 @@ if (cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC"
 else
   fail "ship-wo.sh rejected valid trailers.txt and trailers.txt.hmac"
 fi
+
+# --- Test 14: Auto-retry loop (--max-attempts / default 3) & hard-stop circuit breaker ---
+# 14a: Default auto-retry succeeds when QA fails once then passes
+TMP_AR1="$(make_temp_dir)"
+PROJ_AR1="${TMP_AR1}/proj"
+make_sample_project "$PROJ_AR1"
+(
+  cd "$PROJ_AR1"
+  printf 'y\n' | plan-wo.sh auto-qa >/dev/null
+  STUB_COUNTER_FILE="${TMP_AR1}/qa.count" STUB_AGY_SCENARIO=qa_fail_then_pass \
+    run-wo.sh docs/work-orders/WO-001-auto-qa.md >/dev/null
+)
+assert_file_exists "${PROJ_AR1}/.worktrees/.logs/wo-001-auto-qa/qa.prev.log" "auto-retry rotates qa.prev.log"
+assert_contains "$(cat "${PROJ_AR1}/.worktrees/.logs/wo-001-auto-qa/trailers.txt")" "Factory-Attempts: 2" "default auto-retry succeeds in 2 attempts"
+
+# 14b: --max-attempts retries when verify.sh sensor fails once then passes
+TMP_AR2="$(make_temp_dir)"
+PROJ_AR2="${TMP_AR2}/proj"
+make_sample_project "$PROJ_AR2"
+cat <<'EOF' > "${PROJ_AR2}/scripts/verify.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+state_file="${VERIFY_STATE_FILE}"
+n=0
+if [[ -f "$state_file" ]]; then
+  n="$(cat "$state_file")"
+fi
+n=$(( n + 1 ))
+printf '%s\n' "$n" > "$state_file"
+if (( n == 1 )); then
+  echo "sensor failed on attempt 1" >&2
+  exit 1
+fi
+echo "verify passed on attempt ${n}"
+EOF
+chmod +x "${PROJ_AR2}/scripts/verify.sh"
+git -C "$PROJ_AR2" add scripts/verify.sh
+git -C "$PROJ_AR2" commit -q -m "test: flaky-once verify sensor"
+(
+  cd "$PROJ_AR2"
+  printf 'y\n' | plan-wo.sh auto-verify >/dev/null
+  VERIFY_STATE_FILE="${TMP_AR2}/verify.count" STUB_AGY_SCENARIO=happy \
+    run-wo.sh --max-attempts 2 docs/work-orders/WO-001-auto-verify.md >/dev/null
+)
+assert_file_exists "${PROJ_AR2}/.worktrees/.logs/wo-001-auto-verify/verify.prev.log" "auto-retry rotates verify.prev.log on sensor retry"
+assert_contains "$(cat "${PROJ_AR2}/.worktrees/.logs/wo-001-auto-verify/trailers.txt")" "Factory-Attempts: 2" "verify auto-retry succeeds in 2 attempts"
+
+# 14c: Circuit breaker stops after --max-attempts N on persistent retryable failure
+TMP_CB="$(make_temp_dir)"
+PROJ_CB="${TMP_CB}/proj"
+make_sample_project "$PROJ_CB"
+if (
+  cd "$PROJ_CB"
+  printf 'y\n' | plan-wo.sh cb-case >/dev/null
+  STUB_AGY_SCENARIO=qa_fail run-wo.sh --max-attempts 2 docs/work-orders/WO-001-cb-case.md >/dev/null 2>&1
+); then
+  fail "circuit breaker unexpectedly succeeded on persistent qa_fail"
+else
+  pass "circuit breaker halts persistent qa_fail after max attempts"
+fi
+assert_eq "$(cat "${PROJ_CB}/.worktrees/.logs/wo-001-cb-case/attempts")" "2" "circuit breaker ran exactly 2 attempts"
+
+# 14d: Hard stop on VERDICT: BLOCK aborts after 1 attempt even with --max-attempts 3
+TMP_BLK="$(make_temp_dir)"
+PROJ_BLK="${TMP_BLK}/proj"
+make_sample_project "$PROJ_BLK"
+if (
+  cd "$PROJ_BLK"
+  printf 'y\n' | plan-wo.sh block-case >/dev/null
+  STUB_AGY_SCENARIO=review_block run-wo.sh --max-attempts 3 docs/work-orders/WO-001-block-case.md >/dev/null 2>&1
+); then
+  fail "run-wo.sh unexpectedly succeeded on review_block"
+else
+  pass "run-wo.sh halts on VERDICT: BLOCK"
+fi
+assert_eq "$(cat "${PROJ_BLK}/.worktrees/.logs/wo-001-block-case/attempts")" "1" "VERDICT: BLOCK does not retry (1 attempt)"
+
+# 14e: Hard stop on BOUNDARY VIOLATION aborts after 1 attempt even with --max-attempts 3
+TMP_BV="$(make_temp_dir)"
+PROJ_BV="${TMP_BV}/proj"
+make_sample_project "$PROJ_BV"
+if (
+  cd "$PROJ_BV"
+  printf 'y\n' | plan-wo.sh bv-case >/dev/null
+  STUB_AGY_SCENARIO=build_protected_commit run-wo.sh --max-attempts 3 docs/work-orders/WO-001-bv-case.md >/dev/null 2>&1
+); then
+  fail "run-wo.sh unexpectedly succeeded on build_protected_commit"
+else
+  pass "run-wo.sh halts on BOUNDARY VIOLATION"
+fi
+assert_eq "$(cat "${PROJ_BV}/.worktrees/.logs/wo-001-bv-case/attempts")" "1" "BOUNDARY VIOLATION does not retry (1 attempt)"
 
 finish_tests "test-pipeline"

@@ -24,6 +24,9 @@ FACTORY_AUTH_COPY_PATHS="${FACTORY_AUTH_COPY_PATHS:-.gemini/antigravity-cli:.gem
 FACTORY_HMAC_KEY_FILE="${FACTORY_HMAC_KEY_FILE:-${HOME:-/tmp}/.factory/hmac.key}"
 FACTORY_REQUIRE_HMAC="${FACTORY_REQUIRE_HMAC:-1}"
 
+# Default max attempts per run-wo.sh invocation (overridable via --max-attempts N)
+FACTORY_MAX_ATTEMPTS="${FACTORY_MAX_ATTEMPTS:-3}"
+
 # Default models per role (run `agy models` to verify exact IDs for your plan).
 PLAN_MODEL="${PLAN_MODEL:-gemini-4-neon-high}"
 BUILD_MODEL="${BUILD_MODEL:-gemini-pro-orchestrator-neon}"

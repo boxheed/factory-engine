@@ -62,7 +62,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
    ```bash
    run-wo.sh docs/work-orders/WO-001-csv-export.md
    ```
-   If `verify.sh`, QA, or Review rejects, inspect `.worktrees/.logs/wo-001-csv-export/` and re-run `run-wo.sh` — prior QA/Review logs are automatically rotated and passed into the next attempt.
+   By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. Override per run with `--max-attempts N` (e.g. `run-wo.sh --max-attempts 1 ...`).
 4. **Ship locally and pull onto your host:**
    ```bash
    ship-wo.sh docs/work-orders/WO-001-csv-export.md
@@ -117,6 +117,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
 | `FACTORY_AUTH_COPY_PATHS` | `.gemini/antigravity-cli:...` | Colon-separated `$HOME`-relative auth files/dirs copied into each stage's ephemeral `HOME` (customization dirs and keys skipped). |
 | `FACTORY_STAGE_TIMEOUT` | `60m` | Wall-clock limit per non-interactive agent stage (build, QA, review, wiki). Uses GNU `timeout` syntax; `0` disables. |
 | `FACTORY_STAGE_KILL_GRACE` | `30s` | Grace period after `SIGTERM` before a timed-out agent is `SIGKILL`ed. |
+| `FACTORY_MAX_ATTEMPTS` | `3` | Default attempt limit per `run-wo.sh` invocation (overridable via `--max-attempts N`). |
 | `DEFAULT_BRANCH` | `main` | Default target branch for `setup-workspace.sh` and `ship-wo.sh`. |
 | `VERIFY_CMD` | `./scripts/verify.sh` | Deterministic sensor command executed by `run-wo.sh`. |
 | `WIKI_DIR` | `docs/wiki` | Path to the project knowledge base vault. |
