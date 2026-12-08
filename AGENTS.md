@@ -9,7 +9,7 @@
 - `githooks/pre-commit` — System-wide `core.hooksPath` hook enforcing `FACTORY_ROLE` path bounds.
 - `skills/*/SKILL.md` — First-party Ring-0 skills (`factory-plan`, `factory-build`, `factory-qa`, `factory-review`).
 - `.devcontainer/` — Multi-stage `Dockerfile` (`runtime` & `engine-dev`), root-owned `run-stage` launcher, and `skills.json` registry.
-- `templates/devcontainer.json` — Canonical consumer project devcontainer template.
+- `templates/` — Canonical consumer templates (`devcontainer.json`, `AGENTS.md`, `work-order-TEMPLATE.md`).
 - `tests/` — Pure-Bash lint, unit, stub-pipeline, and Docker isolation smoke suites plus `fixtures/sample-project/`.
 
 ## Verification Commands
@@ -40,7 +40,7 @@
 - **Default model IDs (`lib/common.sh`):** Changes to `PLAN_MODEL`, `BUILD_MODEL`, `QA_MODEL`, `REVIEW_MODEL`, or `WIKI_MODEL` must also update the stub `agy models` output in `tests/test-pipeline.sh` and `tests/runtime-smoke-inner.sh`.
 - **Skills (`skills/<name>/SKILL.md`):** Frontmatter `name` must match the directory name and include `description` (`tests/lint.sh`). Adding or renaming a first-party skill requires updating the hardcoded list in `tests/runtime-smoke-inner.sh`.
 - **Container capabilities & `skills.json` (`.devcontainer/`, `templates/devcontainer.json`):** Changing `runArgs` capabilities or `.devcontainer/skills.json` structure requires updating `CapBnd` (`00000000200000c0`) and `jq '.entries | length == 2'` assertions in `tests/runtime-smoke-inner.sh`, plus `runArgs` in `tests/test-container.sh`.
-- **Work Order parser contract (`bin/plan-wo.sh`, `bin/ship-wo.sh`):** Scripts match exact markers (`WO-000`, `feat/wo-000-short-name`, `- **Status:**`, `## Acceptance Criteria`, `- [ ]`, and `## Verification` bullet prefixes). Keep `skills/factory-plan/SKILL.md` and `tests/fixtures/sample-project/docs/work-orders/TEMPLATE.md` aligned.
+- **Work Order parser contract (`bin/plan-wo.sh`, `bin/ship-wo.sh`):** Scripts match exact markers (`WO-000`, `feat/wo-000-short-name`, `- **Status:**`, `## Acceptance Criteria`, `- [ ]`, and `## Verification` bullet prefixes). Keep `skills/factory-plan/SKILL.md`, `templates/work-order-TEMPLATE.md`, and `tests/fixtures/sample-project/docs/work-orders/TEMPLATE.md` aligned.
 - **Shared `FACTORY_ROLE=review`:** Read-only `bin/lint-wiki.sh` also runs under `FACTORY_ROLE=review` (with `$WIKI_MODEL`). Test stubs for `review` must distinguish `factory-review` runs from `lint-wiki.sh` (e.g., by checking `$PROMPT_ARG`).
 - **Static lint scope (`tests/lint.sh`):** Scans `bin/*.sh`, `lib/*.sh`, `githooks/*`, `tests/*.sh`, `.devcontainer/install_packages`, `.devcontainer/run-stage`, and `skills/*/SKILL.md`. Add any new extensionless script to `SHELL_FILES`.
 

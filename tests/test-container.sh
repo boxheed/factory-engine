@@ -2,7 +2,7 @@
 # End-to-end Docker container smoke tests for both `engine-dev` and `runtime` stages.
 # Verifies:
 #   1. Full local test suite + strict shellcheck pass inside `engine-dev`
-#   2. `runtime` container runs as non-root `vscode` without sudo
+#   2. `runtime` container runs as non-root `vscode` with one-way stage sudo only (no root escalation)
 #   3. `/opt/factory` and `/repo` bind mounts are enforced read-only by the kernel
 #   4. System-wide core.hooksPath, setup-workspace.sh, agy CLI, and skills.json are wired
 

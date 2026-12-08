@@ -1,5 +1,7 @@
 # Sample Project Rules
 
-- Run `./scripts/verify.sh` to validate changes.
-- Acceptance tests live in `tests/acceptance/`.
-- Project knowledge base lives in `docs/wiki/`.
+- Start / run application: `true` (static fixture)
+- Verification sensor: `./scripts/verify.sh`
+- Acceptance tests (`tests/acceptance/`): `./tests/acceptance/smoke.sh`
+- Project knowledge base: `docs/wiki/index.md`
+

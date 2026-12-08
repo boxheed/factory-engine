@@ -34,7 +34,9 @@ dev/
 │   │   └── pre-commit
 │   ├── skills/                  # First-party Ring-0 skills (factory-plan, build, qa, review)
 │   ├── templates/
-│   │   └── devcontainer.json    # Canonical consumer template for sibling projects
+│   │   ├── devcontainer.json    # Canonical consumer template for sibling projects
+│   │   ├── AGENTS.md            # Copy-ready consumer project AGENTS.md template
+│   │   └── work-order-TEMPLATE.md # Canonical docs/work-orders/TEMPLATE.md template
 │   ├── tests/                   # Pure-Bash lint, unit, stub-pipeline & Docker smoke tests
 │   └── AGENTS.md                # Guide, verification commands & invariants for repo agents
 └── <your-project>/              # Open THIS folder in VS Code
@@ -69,10 +71,16 @@ For the full threat model, UID/Git permission matrix, container capability harde
    ```bash
    ship-wo.sh docs/work-orders/WO-001-csv-export.md
    ```
-   From your host checkout (or bind-mounted outbox), pull the verified bundle:
-   ```bash
-   git pull <path-to-bundle>/wo-001-csv-export.bundle main
-   ```
+   By default, [templates/devcontainer.json](templates/devcontainer.json) mounts `/outbox` as a Docker named volume (`<project>-outbox`), so pull the verified bundle onto your host using either approach:
+   - **Default named volume:** Copy the bundle out of the devcontainer (or a temporary `--volumes-from` / `-v <project>-outbox:/outbox:ro` container) and pull:
+     ```bash
+     docker cp <project-container-name>:/outbox/wo-001-csv-export.bundle .
+     git pull ./wo-001-csv-export.bundle main
+     ```
+   - **Optional host bind mount:** Replace the `/outbox` mount in `<your-project>/.devcontainer/devcontainer.json` with a host bind mount (e.g. `"source=${localWorkspaceFolder}/../outbox,target=/outbox,type=bind"`) and pull directly:
+     ```bash
+     git pull ../outbox/wo-001-csv-export.bundle main
+     ```
 5. **Sync new host commits into `/workspace` & run upkeep:**
    ```bash
    sync-from-host.sh            # fast-forwards current branch (e.g. main or develop) from host
@@ -82,18 +90,21 @@ For the full threat model, UID/Git permission matrix, container capability harde
 
 ## Onboarding a Sibling Project
 
-1. Ensure the project conforms to the factory contract:
-   - `AGENTS.md` (project rules & run instructions)
-   - `docs/work-orders/TEMPLATE.md`
-   - `scripts/verify.sh` (deterministic verification sensor; overridable via `VERIFY_CMD`)
-   - `tests/acceptance/` (black-box QA tests)
+1. Keep `factory-engine` in a sibling directory named `factory-engine` right next to `<your-project>` (referenced by [templates/devcontainer.json](templates/devcontainer.json)).
+2. Ensure `<your-project>` conforms to the factory contract:
+   - `.gitignore` ignoring `.worktrees/` (required so `run-wo.sh` and `ship-wo.sh` see a clean working tree)
+   - `AGENTS.md` (copy/adapt [templates/AGENTS.md](templates/AGENTS.md); must include the application run command and how to execute `tests/acceptance/` for `/factory-qa`)
+   - `docs/work-orders/TEMPLATE.md` (copy [templates/work-order-TEMPLATE.md](templates/work-order-TEMPLATE.md); preserve `WO-000`, `feat/wo-000-short-name`, `- **Status:**`, `## Acceptance Criteria`, and `## Verification` markers)
+   - `docs/adrs/` (optional Architecture Decision Records)
+   - `scripts/verify.sh` (executable, deterministic, non-interactive sensor exiting `0` on pass; overridable via `VERIFY_CMD`)
+   - `tests/acceptance/` (black-box QA tests; also follow the 500-line source-file guideline enforced by `/factory-build` and `/factory-review`)
    - `docs/wiki/` (optional project knowledge base; overridable via `WIKI_DIR`)
-2. Copy [templates/devcontainer.json](templates/devcontainer.json) into `<your-project>/.devcontainer/devcontainer.json`.
-3. Optionally adjust build `args` in `<your-project>/.devcontainer/devcontainer.json`:
+3. Copy [templates/devcontainer.json](templates/devcontainer.json) into `<your-project>/.devcontainer/devcontainer.json`.
+4. Optionally adjust build `args` in `<your-project>/.devcontainer/devcontainer.json`:
    - `INSTALL_JAVA` (`"true"` / `"false"`)
    - `INSTALL_PYTHON` (`"true"` / `"false"`)
    - `OBSIDIAN_WIKI_REF` (pinned commit SHA of `https://github.com/Ar9av/obsidian-wiki.git`; base Node 22 image digest is pinned in `.devcontainer/Dockerfile`)
-4. Open `<your-project>` in VS Code and run **Dev Containers: Rebuild and Reopen in Container**.
+5. Open `<your-project>` in VS Code and run **Dev Containers: Rebuild and Reopen in Container**.
 
 ## Developing and Testing `factory-engine`
 
@@ -115,9 +126,9 @@ For the full threat model, UID/Git permission matrix, container capability harde
 | :--- | :--- | :--- |
 | `PLAN_MODEL` / `BUILD_MODEL` / `QA_MODEL` / `REVIEW_MODEL` / `WIKI_MODEL` | See `lib/common.sh` | Override model IDs validated against `agy models`. |
 | `AGY_BIN` / `AGY_FLAGS` | `agy` / `""` | Swap coding harness binary or pass extra CLI flags. |
-| `FACTORY_ISOLATE_UID` | `auto` | Per-stage UID isolation (`auto`, `1`, or `0`). `auto` activates whenever `run-stage` is runnable via one-way `sudo`. |
-| `FACTORY_AUTH_COPY_PATHS` | `.gemini/antigravity-cli:...` | Colon-separated `$HOME`-relative auth files/dirs copied into each stage's ephemeral `HOME` (customization dirs and keys skipped). |
-| `FACTORY_STAGE_TIMEOUT` | `60m` | Wall-clock limit per non-interactive agent stage (build, QA, review, wiki). Uses GNU `timeout` syntax; `0` disables. |
+| `FACTORY_ISOLATE_UID` | `auto` | Per-stage UID isolation (`auto`, `1`/`true`/`yes`, or `0`/`false`/`no`). `auto` activates whenever `run-stage` is runnable via one-way `sudo`. |
+| `FACTORY_AUTH_COPY_PATHS` | `.gemini/antigravity-cli:.gemini/oauth_creds.json:.gemini/google_accounts.json:.config/antigravity` | Colon-separated `$HOME`-relative auth files/dirs copied into each stage's ephemeral `HOME` (customization dirs and keys skipped). |
+| `FACTORY_STAGE_TIMEOUT` | `60m` | Wall-clock limit per non-interactive agent stage (build, QA, review, wiki). Uses GNU `timeout` syntax; `0` or empty disables. |
 | `FACTORY_STAGE_KILL_GRACE` | `30s` | Grace period after `SIGTERM` before a timed-out agent is `SIGKILL`ed. |
 | `FACTORY_MAX_ATTEMPTS` | `3` | Default attempt limit per `run-wo.sh` invocation (overridable via `--max-attempts N`). |
 | `DEFAULT_BRANCH` | `main` | Default target branch for `setup-workspace.sh` and `ship-wo.sh`. |
@@ -127,3 +138,9 @@ For the full threat model, UID/Git permission matrix, container capability harde
 | `FACTORY_HMAC_KEY_FILE` | `~/.factory/hmac.key` | Orchestrator-private HMAC-SHA256 key used to sign and verify `trailers.txt`. |
 | `FACTORY_REQUIRE_HMAC` | `1` | Require valid `trailers.txt.hmac` and approved verdicts in `ship-wo.sh` (`0` disables). |
 | `FACTORY_OUTBOX_DIR` | `/outbox` | Directory where `ship-wo.sh` writes verified Git bundles. |
+| `FACTORY_HOME` | `/opt/factory` (or parent of `lib/`) | Root directory of `factory-engine` inside containers or test runs. |
+| `FACTORY_HOOKS_DIR` | `${FACTORY_HOME}/githooks` | Override `core.hooksPath` directory enforced by orchestrator scripts. |
+| `FACTORY_RUN_STAGE_BIN` | `/usr/local/libexec/factory/run-stage` | Override root-owned stage launcher binary path. |
+| `REQUIRE_SHELLCHECK` | `0` | Require `shellcheck` in `tests/lint.sh` instead of skipping when absent (`1` enforces). |
+
+Test/CI overrides also exist for `bin/check-updates.sh` (`FACTORY_DOCKERFILE`, `FACTORY_AGY_MANIFEST_URL`, `FACTORY_AGY_CURRENT`, `FACTORY_OBSIDIAN_WIKI_UPSTREAM_SHA`, `FACTORY_BASE_IMAGE_UPSTREAM_DIGEST`) and `tests/test-container.sh` (`IMAGE_RUNTIME`, `IMAGE_DEV`).
