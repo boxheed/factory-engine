@@ -35,7 +35,8 @@ dev/
 │   ├── skills/                  # First-party Ring-0 skills (factory-plan, build, qa, review)
 │   ├── templates/
 │   │   └── devcontainer.json    # Canonical consumer template for sibling projects
-│   └── tests/                   # Pure-Bash lint, unit, stub-pipeline & Docker smoke tests
+│   ├── tests/                   # Pure-Bash lint, unit, stub-pipeline & Docker smoke tests
+│   └── AGENTS.md                # Guide, verification commands & invariants for repo agents
 └── <your-project>/              # Open THIS folder in VS Code
     └── .devcontainer/
         └── devcontainer.json    # Copied from ../factory-engine/templates/devcontainer.json
