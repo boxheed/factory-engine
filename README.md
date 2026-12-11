@@ -2,6 +2,8 @@
 
 `factory-engine` is a reusable, Linux Devcontainer-based **Ring-0 containment and orchestration engine**. It lives in a **sibling directory** next to each target project on the host so that AI agents running inside `/workspace` cannot tamper with the container image, Git hooks, orchestration scripts, skill definitions, or your host repository.
 
+New here? Follow **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** for the setup checklist, **[docs/WALKTHROUGH.md](docs/WALKTHROUGH.md)** for a complete worked example with real outputs, or **[docs/SECURITY.md](docs/SECURITY.md)** for the security architecture.
+
 ## Host Directory Layout
 
 ```text
@@ -20,6 +22,7 @@ dev/
 │   │       └── maintenance.yml  # Weekly --no-cache rebuild, osv-scanner CVE scan & update alerts
 │   ├── bin/                     # On PATH inside container (/opt/factory/bin)
 │   │   ├── init-project.sh      # Host bootstrapper to scaffold/onboard a sibling project
+│   │   ├── pull-outbox.sh       # Host helper to pull shipped /outbox bundles safely
 │   │   ├── setup-container.sh   # Guided container onboarding (Git identity, agy login, contract check)
 │   │   ├── setup-workspace.sh   # Bootstraps /workspace by cloning read-only /repo
 │   │   ├── sync-from-host.sh    # Fast-forwards current (or named) branch from read-only host
@@ -29,6 +32,8 @@ dev/
 │   │   ├── lint-wiki.sh         # Read-only or --fix obsidian-wiki health pass
 │   │   └── check-updates.sh     # Checks agy CLI, obsidian-wiki SHA & base image freshness
 │   ├── docs/
+│   │   ├── GETTING-STARTED.md   # Setup checklist & end-to-end reference guide
+│   │   ├── WALKTHROUGH.md       # Complete worked example from init to host pull
 │   │   └── SECURITY.md          # Threat model, UID/Git isolation, HMAC lifecycle & non-goals
 │   ├── lib/
 │   │   └── common.sh            # Shared config, UID/Git guards, HMAC signing & harness boundary
@@ -78,10 +83,9 @@ For the full threat model, UID/Git permission matrix, container capability harde
    ship-wo.sh docs/work-orders/WO-001-csv-export.md
    ```
    By default, [templates/devcontainer.json](templates/devcontainer.json) mounts `/outbox` as a Docker named volume (`<project>-outbox`), so pull the verified bundle onto your host using either approach:
-   - **Default named volume:** Copy the bundle out of the devcontainer (or a temporary `--volumes-from` / `-v <project>-outbox:/outbox:ro` container) and pull:
+   - **Default named volume (recommended host helper):** Run from `<your-project>` on the host (Git Bash, macOS, or Linux):
      ```bash
-     docker cp <project-container-name>:/outbox/wo-001-csv-export.bundle .
-     git pull ./wo-001-csv-export.bundle main
+     ../factory-engine/bin/pull-outbox.sh          # or: --list / <wo-slug>
      ```
    - **Optional host bind mount:** Replace the `/outbox` mount in `<your-project>/.devcontainer/devcontainer.json` with a host bind mount (e.g. `"source=${localWorkspaceFolder}/../outbox,target=/outbox,type=bind"`) and pull directly:
      ```bash
@@ -109,6 +113,8 @@ For the full threat model, UID/Git permission matrix, container capability harde
 - **Skill Discovery:** [.devcontainer/Dockerfile](.devcontainer/Dockerfile) installs [.devcontainer/skills.json](.devcontainer/skills.json) at `/etc/factory/skills.json` (symlinked into `/home/vscode/.gemini/config/skills.json` and into every stage's ephemeral `$STAGE_HOME/.gemini/config/skills.json` by `run-stage`). It registers `/opt/factory/skills` alongside the `include_only`-allowlisted `/opt/external-skills/obsidian-wiki/skills`, while `run-wo.sh` also passes explicit `${FACTORY_HOME}/skills/factory-*/SKILL.md` paths in stage prompts.
 
 ## Onboarding a Sibling Project
+
+See **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** for the complete walkthrough.
 
 **Fast path (from the parent directory holding `factory-engine`):**
 

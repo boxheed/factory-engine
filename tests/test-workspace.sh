@@ -438,4 +438,94 @@ else
   fail "setup-container.sh --onboard did not create onboarding commit"
 fi
 
+# 9. pull-outbox.sh: host bundle puller (stubbed docker CLI)
+PULL_OUTBOX_SCRIPT="${ENGINE_ROOT}/bin/pull-outbox.sh"
+
+if "$PULL_OUTBOX_SCRIPT" --help >/dev/null 2>&1; then
+  pass "pull-outbox.sh --help exits 0"
+else
+  fail "pull-outbox.sh --help failed"
+fi
+
+if "$PULL_OUTBOX_SCRIPT" ../escape.bundle >/dev/null 2>&1; then
+  fail "pull-outbox.sh allowed path-traversal bundle argument"
+else
+  pass "pull-outbox.sh rejects path-traversal bundle argument"
+fi
+
+TMP9="$(make_temp_dir)"
+HOST9="${TMP9}/canary-demo"
+WS9="${TMP9}/ws"
+OUTBOX9="${TMP9}/outbox"
+mkdir -p "$OUTBOX9"
+make_clean_host_repo "$HOST9"
+git clone -q "$HOST9" "$WS9"
+git -C "$WS9" config user.name "WS Author"
+git -C "$WS9" config user.email "ws@local"
+git -C "$WS9" config commit.gpgsign false
+
+printf 'one\n' >> "${WS9}/README.md"
+git -C "$WS9" add README.md
+git -C "$WS9" commit -q -m "feat: wo-001"
+SHA9_1="$(git -C "$WS9" rev-parse HEAD)"
+git -C "$WS9" bundle create "${OUTBOX9}/wo-001-demo.bundle" main >/dev/null
+
+printf 'two\n' >> "${WS9}/README.md"
+git -C "$WS9" add README.md
+git -C "$WS9" commit -q -m "feat: wo-002"
+SHA9_2="$(git -C "$WS9" rev-parse HEAD)"
+git -C "$WS9" bundle create "${OUTBOX9}/wo-002-latest.bundle" main >/dev/null
+
+touch -t 202601010101 "${OUTBOX9}/wo-001-demo.bundle"
+touch -t 202601010102 "${OUTBOX9}/wo-002-latest.bundle"
+
+DOCKER_STUB9="${TMP9}/docker"
+cat <<'EOF' > "$DOCKER_STUB9"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "volume" && "${2:-}" == "inspect" ]]; then
+  [[ "${3:-}" == "${STUB_EXPECTED_VOL}" && -d "${STUB_OUTBOX}" ]]
+  exit $?
+fi
+if [[ "${1:-}" == "run" ]]; then
+  while [[ $# -gt 0 && "$1" != "sh" ]]; do
+    shift
+  done
+  shift 2 # skip "sh" and "-c"
+  cmd="${1//\/outbox/${STUB_OUTBOX}}"
+  shift
+  if [[ "${1:-}" == "_" ]]; then
+    shift
+  fi
+  exec sh -c "$cmd" _ "$@"
+fi
+exit 1
+EOF
+chmod +x "$DOCKER_STUB9"
+
+LIST9="$(cd "$HOST9" && DOCKER_BIN="$DOCKER_STUB9" STUB_OUTBOX="$OUTBOX9" STUB_EXPECTED_VOL="canary-demo-outbox" "$PULL_OUTBOX_SCRIPT" --list)"
+assert_contains "$LIST9" "wo-002-latest.bundle" "pull-outbox.sh --list shows newest bundle"
+assert_contains "$LIST9" "wo-001-demo.bundle" "pull-outbox.sh --list shows earlier bundle"
+
+if (cd "$HOST9" && DOCKER_BIN="$DOCKER_STUB9" STUB_OUTBOX="$OUTBOX9" STUB_EXPECTED_VOL="canary-demo-outbox" "$PULL_OUTBOX_SCRIPT" wo-001-demo >/dev/null 2>&1); then
+  pass "pull-outbox.sh pulls explicit bundle slug"
+else
+  fail "pull-outbox.sh failed on explicit bundle slug"
+fi
+assert_eq "$(git -C "$HOST9" rev-parse HEAD)" "$SHA9_1" "explicit slug pull advanced host to wo-001 commit"
+
+if (cd "$HOST9" && DOCKER_BIN="$DOCKER_STUB9" STUB_OUTBOX="$OUTBOX9" STUB_EXPECTED_VOL="canary-demo-outbox" "$PULL_OUTBOX_SCRIPT" >/dev/null 2>&1); then
+  pass "pull-outbox.sh zero-arg pulls newest bundle"
+else
+  fail "pull-outbox.sh zero-arg failed"
+fi
+assert_eq "$(git -C "$HOST9" rev-parse HEAD)" "$SHA9_2" "zero-arg pull fast-forwarded host to latest wo-002 commit"
+
+printf 'dirty\n' >> "${HOST9}/README.md"
+if (cd "$HOST9" && DOCKER_BIN="$DOCKER_STUB9" STUB_OUTBOX="$OUTBOX9" STUB_EXPECTED_VOL="canary-demo-outbox" "$PULL_OUTBOX_SCRIPT" >/dev/null 2>&1); then
+  fail "pull-outbox.sh allowed pulling into dirty host tree"
+else
+  pass "pull-outbox.sh rejects dirty host working tree"
+fi
+
 finish_tests "test-workspace"

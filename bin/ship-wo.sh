@@ -68,6 +68,10 @@ fi
 
 if [[ "$FACTORY_REQUIRE_HMAC" != "0" ]]; then
   factory_verify_file_hmac "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"
+  HMAC_SHORT="$(tr -d '[:space:]' < "$TRAILERS_SIG_FILE" | cut -c1-12)"
+  HMAC_STATUS="VERIFIED (sha256:${HMAC_SHORT}...)"
+else
+  HMAC_STATUS="BYPASSED (FACTORY_REQUIRE_HMAC=0)"
 fi
 
 TRAILER_WO="$(awk -F': *' '/^Work-Order:/ {print $2; exit}' "$TRAILERS_FILE" || true)"
@@ -97,6 +101,7 @@ git diff --stat "${DEFAULT_BRANCH}...${BRANCH_NAME}"
 echo ""
 echo "=== Factory Provenance ==="
 cat "$TRAILERS_FILE"
+echo "HMAC-Signature: ${HMAC_STATUS}"
 
 echo ""
 read -r -p "View full diff before deciding? [y/N] " SHOW_DIFF

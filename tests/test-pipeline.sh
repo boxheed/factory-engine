@@ -625,8 +625,10 @@ fi
 
 # 13d: Valid original trailers.txt + trailers.txt.hmac succeeds
 cp "${TMP_HMAC}/trailers.hmac.orig" "${HMAC_LOG_DIR}/trailers.txt.hmac"
-if (cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
+HMAC_SHIP_OUT=""
+if HMAC_SHIP_OUT="$(cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-hmac-case.md 2>&1)"; then
   pass "ship-wo.sh succeeds with valid trailers.txt and trailers.txt.hmac"
+  assert_contains "$HMAC_SHIP_OUT" "HMAC-Signature: VERIFIED (sha256:" "ship-wo.sh prints verified HMAC status"
 else
   fail "ship-wo.sh rejected valid trailers.txt and trailers.txt.hmac"
 fi
