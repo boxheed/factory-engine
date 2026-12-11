@@ -278,6 +278,42 @@ else
   pass "init-project --no-commit leaves repo without HEAD commit"
 fi
 
+# 7d. Smart stack detection and --stack profiles
+if HOME="$HOME7" "$INIT_SCRIPT" --stack bogus "${TMP7}/bad-stack" >/dev/null 2>&1; then
+  fail "init-project allowed invalid --stack bogus"
+else
+  pass "init-project rejects invalid --stack value"
+fi
+
+NODE_PROJ="${TMP7}/canary-node"
+HOME="$HOME7" "$INIT_SCRIPT" --stack node "$NODE_PROJ" >/dev/null 2>&1
+NODE_DEVCONTAINER="$(cat "${NODE_PROJ}/.devcontainer/devcontainer.json")"
+NODE_AGENTS="$(cat "${NODE_PROJ}/AGENTS.md")"
+assert_contains "$NODE_DEVCONTAINER" '"INSTALL_JAVA": "false"' "init-project --stack node disables Java"
+assert_contains "$NODE_DEVCONTAINER" '"INSTALL_PYTHON": "false"' "init-project --stack node disables Python"
+assert_contains "$NODE_AGENTS" "npm start" "init-project --stack node sets Node run command in AGENTS.md"
+if grep -qF '# Replace with your' "${NODE_PROJ}/AGENTS.md"; then
+  fail "init-project --stack node left placeholder in AGENTS.md"
+else
+  pass "init-project --stack node removes placeholders from AGENTS.md"
+fi
+if (cd "$NODE_PROJ" && ./scripts/verify.sh >/dev/null 2>&1); then
+  pass "init-project --stack node generates working scripts/verify.sh"
+else
+  fail "init-project --stack node generated failing scripts/verify.sh"
+fi
+
+PY_PROJ="${TMP7}/existing-python"
+mkdir -p "$PY_PROJ"
+printf '[project]\nname = "demo"\n' > "${PY_PROJ}/pyproject.toml"
+HOME="$HOME7" "$INIT_SCRIPT" "$PY_PROJ" >/dev/null 2>&1
+PY_DEVCONTAINER="$(cat "${PY_PROJ}/.devcontainer/devcontainer.json")"
+PY_AGENTS="$(cat "${PY_PROJ}/AGENTS.md")"
+assert_contains "$PY_DEVCONTAINER" '"INSTALL_JAVA": "false"' "init-project auto-detected Python disables Java"
+assert_contains "$PY_DEVCONTAINER" '"INSTALL_PYTHON": "true"' "init-project auto-detected Python keeps Python"
+assert_contains "$PY_AGENTS" "python3 src/main.py" "init-project auto-detected Python sets Python run command in AGENTS.md"
+assert_contains "$(cat "${PY_PROJ}/scripts/verify.sh")" "py_compile" "init-project auto-detected Python writes Python verify.sh"
+
 # 8. setup-container.sh: guided container onboarding and pre-flight checks (stubbed agy)
 SETUP_CONTAINER_SCRIPT="${ENGINE_ROOT}/bin/setup-container.sh"
 
@@ -357,5 +393,49 @@ else
   fail "setup-container.sh interactive failed on missing model override"
 fi
 assert_contains "$(cat "${HOME8_VALID}/.bashrc")" 'export REVIEW_MODEL="gemini-4-neon-high"' "setup-container.sh persisted REVIEW_MODEL override to ~/.bashrc"
+
+if (cd "$PROJ8" && HOME="$HOME8_VALID" FACTORY_ISOLATE_UID=0 AGY_BIN="$STUB8" "$SETUP_CONTAINER_SCRIPT" --check --onboard >/dev/null 2>&1); then
+  fail "setup-container.sh allowed combining --check and --onboard"
+else
+  pass "setup-container.sh rejects --check --onboard"
+fi
+
+STUB8_ONBOARD="${TMP8}/agy-onboard"
+cat <<'EOF' > "$STUB8_ONBOARD"
+#!/usr/bin/env bash
+if [[ "${1:-}" == "models" ]]; then
+  cat <<'MODELS'
+gemini-4-neon-high            Gemini 4 Neon High
+gemini-pro-orchestrator-neon  Gemini Pro Orchestrator
+gemini-4-hydrogen-high        Gemini 4 Hydrogen High
+claude-sonnet-5-5-medium      Claude Sonnet 5.5 Medium
+MODELS
+  exit 0
+fi
+if [[ "${1:-}" == "--model" ]]; then
+  sed 's|# Replace with your single reproducible start/run command.*|node src/index.js|; s|# Replace with your acceptance suite command.*|for t in tests/acceptance/*.sh; do bash "$t"; done|' AGENTS.md > AGENTS.md.tmp
+  mv AGENTS.md.tmp AGENTS.md
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$STUB8_ONBOARD"
+
+PRE_ONBOARD_SHA="$(git -C "$PROJ8" rev-parse HEAD)"
+if (cd "$PROJ8" && printf 'y\n' | HOME="$HOME8_VALID" FACTORY_ISOLATE_UID=0 AGY_BIN="$STUB8_ONBOARD" "$SETUP_CONTAINER_SCRIPT" --onboard >/dev/null 2>&1); then
+  pass "setup-container.sh --onboard launches interactive onboarding and commits"
+else
+  fail "setup-container.sh --onboard failed"
+fi
+if grep -qF '# Replace with your' "${PROJ8}/AGENTS.md"; then
+  fail "setup-container.sh --onboard did not update AGENTS.md"
+else
+  pass "setup-container.sh --onboard replaced AGENTS.md placeholders"
+fi
+if [[ "$(git -C "$PROJ8" rev-parse HEAD)" != "$PRE_ONBOARD_SHA" ]]; then
+  pass "setup-container.sh --onboard committed onboarding changes"
+else
+  fail "setup-container.sh --onboard did not create onboarding commit"
+fi
 
 finish_tests "test-workspace"

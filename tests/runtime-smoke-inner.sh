@@ -38,6 +38,12 @@ if touch /etc/factory/skills.json 2>/dev/null || touch /home/vscode/.gemini/conf
   echo "ERROR: skills.json is writable by vscode!" >&2
   exit 1
 fi
+if rm -f /home/vscode/.gemini/config/skills.json 2>/dev/null; then
+  echo "ERROR: vscode unlinked skills.json symlink!" >&2
+  exit 1
+fi
+mkdir -p /home/vscode/.gemini/config/projects
+rmdir /home/vscode/.gemini/config/projects
 test "$(stat -c '%a' /outbox)" = "700"
 test "$(stat -c '%a' /home/vscode)" = "700"
 for auth_dir in /home/vscode/.gemini/antigravity-cli /home/vscode/.config/antigravity; do
@@ -75,7 +81,7 @@ esac
 
 # Verify skills.json is valid JSON and every first-party + allowlisted external skill exists
 jq -e '.entries | length == 2' /home/vscode/.gemini/config/skills.json >/dev/null
-for s in factory-plan factory-build factory-qa factory-review; do
+for s in factory-plan factory-build factory-qa factory-review factory-onboard; do
   test -f "/opt/factory/skills/${s}/SKILL.md" || {
     echo "ERROR: first-party skill missing: ${s}" >&2
     exit 1

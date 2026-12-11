@@ -2,7 +2,7 @@
 # Interactive container onboarding and pre-flight check for factory-engine.
 # Walks through workspace setup, Git identity, agy login/models, and project contract.
 #
-# Usage: setup-container.sh [--check] [-h|--help]
+# Usage: setup-container.sh [--check] [--onboard] [-h|--help]
 
 set -euo pipefail
 
@@ -11,10 +11,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 CHECK_ONLY=false
+ONBOARD_FORCE=false
 
 usage() {
   cat <<'EOF'
-Usage: setup-container.sh [--check] [-h|--help]
+Usage: setup-container.sh [--check] [--onboard] [-h|--help]
 
 Walks interactively through one-time container setup and pre-flight checks:
   1. Workspace clone (/workspace from /repo)
@@ -25,6 +26,7 @@ Walks interactively through one-time container setup and pre-flight checks:
 
 Options:
   --check     Non-interactive pre-flight check only (no prompts or edits)
+  --onboard   Launch interactive agy (/factory-onboard) to configure AGENTS.md and verify.sh
   -h, --help  Show this help message
 EOF
 }
@@ -33,6 +35,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --check)
       CHECK_ONLY=true
+      shift
+      ;;
+    --onboard)
+      ONBOARD_FORCE=true
       shift
       ;;
     -h|--help)
@@ -46,6 +52,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$CHECK_ONLY" == true && "$ONBOARD_FORCE" == true ]]; then
+  echo "Error: --check and --onboard cannot be combined." >&2
+  exit 1
+fi
 
 FAILURES=0
 SAVED_BASHRC=false
@@ -166,6 +177,7 @@ fi
 
 echo ""
 echo "=== [4/5] agy Authentication & Models ==="
+available=""
 if ! command -v "$AGY_BIN" >/dev/null 2>&1; then
   fail_check "CLI '${AGY_BIN}' not found on PATH."
 else
@@ -273,13 +285,71 @@ else
   fail_check ".gitignore is missing or does not ignore .worktrees/"
 fi
 
+NEEDS_ONBOARD="$ONBOARD_FORCE"
+if [[ "$VERIFY_CMD" == "./scripts/verify.sh" && -f "${REPO_ROOT}/scripts/verify.sh" ]]; then
+  verify_body="$(awk '!/^[[:space:]]*($|#)/ && !/^set[[:space:]]/' "${REPO_ROOT}/scripts/verify.sh" || true)"
+  if [[ "$verify_body" == 'echo "[verify] checks passed"' ]]; then
+    NEEDS_ONBOARD=true
+  fi
+fi
+
 if [[ -f "${REPO_ROOT}/AGENTS.md" ]]; then
   ok "AGENTS.md exists"
   if grep -qF '# Replace with your' "${REPO_ROOT}/AGENTS.md"; then
-    warn "AGENTS.md still has '# Replace with your' placeholders — fill in your app run & acceptance commands, then commit."
+    NEEDS_ONBOARD=true
   fi
 else
   fail_check "Missing AGENTS.md"
+fi
+
+if [[ "$CHECK_ONLY" == false && "$NEEDS_ONBOARD" == true && -n "$available" ]]; then
+  run_onboard=false
+  if [[ "$ONBOARD_FORCE" == true ]]; then
+    run_onboard=true
+  else
+    onboard_reply=""
+    printf 'AGENTS.md or scripts/verify.sh still uses starter placeholders. Launch interactive %s (/factory-onboard) to configure them now? [y/N] ' "$AGY_BIN"
+    IFS= read -r onboard_reply || true
+    if [[ "$onboard_reply" =~ ^[Yy]$ ]]; then
+      run_onboard=true
+    fi
+  fi
+
+  if [[ "$run_onboard" == true ]]; then
+    echo ""
+    echo "Launching interactive onboarding (${PLAN_MODEL})."
+    echo "Inside ${AGY_BIN}, run:"
+    echo "  /factory-onboard"
+    echo "Exit ${AGY_BIN} when onboarding updates are ready."
+    echo ""
+    (
+      cd "$REPO_ROOT"
+      factory_launch_interactive "$PLAN_MODEL"
+    )
+    if [[ -n "$(factory_guard_git -C "$REPO_ROOT" status --porcelain 2>/dev/null || true)" ]]; then
+      echo ""
+      echo "=== Onboarding Diff Summary ==="
+      factory_guard_git -C "$REPO_ROOT" diff --stat
+      factory_guard_git -C "$REPO_ROOT" status --short
+      commit_reply=""
+      printf 'Commit onboarding updates to current branch? [y/N] '
+      IFS= read -r commit_reply || true
+      if [[ "$commit_reply" =~ ^[Yy]$ ]]; then
+        "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" add -A
+        if [[ -f "${REPO_ROOT}/scripts/verify.sh" ]]; then
+          "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" add --chmod=+x scripts/verify.sh
+        fi
+        "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" commit -m "chore(factory): configure AGENTS.md and verify.sh"
+        ok "Committed onboarding updates"
+      else
+        warn "Left onboarding changes uncommitted (review and commit before running run-wo.sh)."
+      fi
+    fi
+  fi
+fi
+
+if [[ -f "${REPO_ROOT}/AGENTS.md" ]] && grep -qF '# Replace with your' "${REPO_ROOT}/AGENTS.md"; then
+  warn "AGENTS.md still has '# Replace with your' placeholders — fill in your app run & acceptance commands (or run setup-container.sh --onboard), then commit."
 fi
 
 if [[ "$WIKI_DIR" != /* && ! -d "${REPO_ROOT}/${WIKI_DIR}" ]]; then

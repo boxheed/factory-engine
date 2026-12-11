@@ -34,7 +34,7 @@ dev/
 │   │   └── common.sh            # Shared config, UID/Git guards, HMAC signing & harness boundary
 │   ├── githooks/                # System-wide core.hooksPath (/opt/factory/githooks)
 │   │   └── pre-commit
-│   ├── skills/                  # First-party Ring-0 skills (factory-plan, build, qa, review)
+│   ├── skills/                  # First-party Ring-0 skills (factory-plan, build, qa, review, onboard)
 │   ├── templates/
 │   │   ├── devcontainer.json    # Canonical consumer template for sibling projects
 │   │   ├── AGENTS.md            # Copy-ready consumer project AGENTS.md template
@@ -62,7 +62,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
    ```bash
    setup-container.sh
    ```
-   It verifies `/workspace`, Git identity, `agy` login (or `GEMINI_API_KEY`), role model IDs, and the project contract checks (`setup-container.sh --check` runs non-interactively). Stage runs copy allowlisted auth files automatically into each stage's ephemeral `HOME`.
+   It verifies `/workspace`, Git identity, `agy` login (or `GEMINI_API_KEY`), role model IDs, and the project contract checks (`setup-container.sh --check` runs non-interactively, and `setup-container.sh --onboard` launches `/factory-onboard` to configure `AGENTS.md` and `scripts/verify.sh`). Stage runs copy allowlisted auth files automatically into each stage's ephemeral `HOME`.
 2. **Plan a Work Order:**
    ```bash
    plan-wo.sh csv-export
@@ -98,6 +98,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
 
 | Role | Entrypoint(s) | `FACTORY_ROLE` / Stage UID | Model Env Var | Skill / Prompt Source | Write & Commit Scope |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| `onboard` | `setup-container.sh` (`--onboard`) | *(interactive as `vscode`)* | `PLAN_MODEL` | `skills/factory-onboard/SKILL.md` (`/factory-onboard`) | Inspects repo/asks questions, configures `AGENTS.md`, `scripts/verify.sh`, and `docs/wiki/`; commits on human confirmation. |
 | `plan` | `plan-wo.sh` | *(interactive as `vscode`)* | `PLAN_MODEL` | `skills/factory-plan/SKILL.md` (`/factory-plan`) | Drafts Work Order & optional ADR; `plan-wo.sh` commits on human confirmation. |
 | `build` | `run-wo.sh` | `build` (`factory-build`) | `BUILD_MODEL` | `skills/factory-build/SKILL.md` | Writes non-protected paths only; commits to `feat/<wo-slug>`. |
 | `qa` | `run-wo.sh` | `qa` (`factory-qa`) | `QA_MODEL` | `skills/factory-qa/SKILL.md` | Writes/commits only `tests/acceptance/` on `VERDICT: PASS`; resets on `FAIL`. |
@@ -112,10 +113,10 @@ For the full threat model, UID/Git permission matrix, container capability harde
 **Fast path (from the parent directory holding `factory-engine`):**
 
 ```bash
-./factory-engine/bin/init-project.sh <your-project>
+./factory-engine/bin/init-project.sh [--stack auto|node|python|java|bash] <your-project>
 ```
 
-Pass `--no-java` / `--no-python` to skip unneeded toolchains, `--no-wiki` to skip `docs/wiki/`, or `--no-commit` to review before committing. The script is non-destructive on existing repos and sets executable Git modes (`100755`) for `scripts/verify.sh` and `tests/acceptance/smoke.sh`.
+`--stack auto` (default) inspects existing manifests (`package.json`, `pyproject.toml`/`requirements.txt`, `build.gradle*`/`pom.xml`) to tune `INSTALL_JAVA`/`INSTALL_PYTHON`, pre-fill `AGENTS.md` commands, and generate a stack-appropriate `scripts/verify.sh` (or pass `--stack node` etc. on a brand-new project). Pass `--no-java` / `--no-python` to skip toolchains explicitly, `--no-wiki` to skip `docs/wiki/`, or `--no-commit` to review before committing. The script is non-destructive on existing repos and sets executable Git modes (`100755`) for `scripts/verify.sh` and `tests/acceptance/smoke.sh`.
 
 Manual checklist:
 

@@ -7,7 +7,7 @@
 - `lib/common.sh` — Single source of truth for config defaults, `FACTORY_PROTECTED_PATHS`, `factory_guard_git`, per-stage UID permissions, and HMAC helpers.
 - `bin/` — Orchestration CLIs (`init-project.sh`, `setup-container.sh`, `setup-workspace.sh`, `sync-from-host.sh`, `plan-wo.sh`, `run-wo.sh`, `ship-wo.sh`, `lint-wiki.sh`, `check-updates.sh`).
 - `githooks/pre-commit` — System-wide `core.hooksPath` hook enforcing `FACTORY_ROLE` path bounds.
-- `skills/*/SKILL.md` — First-party Ring-0 skills (`factory-plan`, `factory-build`, `factory-qa`, `factory-review`).
+- `skills/*/SKILL.md` — First-party Ring-0 skills (`factory-plan`, `factory-build`, `factory-qa`, `factory-review`, `factory-onboard`).
 - `.devcontainer/` — Multi-stage `Dockerfile` (`runtime` & `engine-dev`), root-owned `run-stage` launcher, and `skills.json` registry.
 - `templates/` — Canonical consumer templates (`devcontainer.json`, `AGENTS.md`, `work-order-TEMPLATE.md`).
 - `tests/` — Pure-Bash lint, unit, stub-pipeline, and Docker isolation smoke suites plus `fixtures/sample-project/`.

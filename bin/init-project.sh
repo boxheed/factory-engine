@@ -2,14 +2,15 @@
 # Scaffold or onboard a sibling consumer repository for factory-engine.
 # Designed to run on the host (Git Bash on Windows, macOS, or Linux) without jq.
 #
-# Usage: init-project.sh [--no-java] [--no-python] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
+# Usage: init-project.sh [--stack <auto|node|python|java|bash>] [--no-java] [--no-python] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
 
 set -euo pipefail
 
 ENGINE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
-NO_JAVA=false
-NO_PYTHON=false
+STACK="auto"
+EXPLICIT_NO_JAVA=false
+EXPLICIT_NO_PYTHON=false
 NO_WIKI=false
 NO_COMMIT=false
 INIT_BRANCH="main"
@@ -17,9 +18,10 @@ TARGET_DIR=""
 
 usage() {
   cat <<'EOF'
-Usage: init-project.sh [--no-java] [--no-python] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
+Usage: init-project.sh [--stack <auto|node|python|java|bash>] [--no-java] [--no-python] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
 
 Options:
+  --stack <type>  Stack profile: auto (detect manifests), node, python, java, or bash (default: auto)
   --no-java       Set INSTALL_JAVA="false" in .devcontainer/devcontainer.json
   --no-python     Set INSTALL_PYTHON="false" in .devcontainer/devcontainer.json
   --no-wiki       Skip scaffolding docs/wiki/
@@ -31,12 +33,28 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --stack)
+      if [[ -z "${2:-}" ]]; then
+        echo "Error: --stack requires a value (auto, node, python, java, or bash)." >&2
+        exit 1
+      fi
+      STACK="$2"
+      shift 2
+      ;;
+    --stack=*)
+      STACK="${1#*=}"
+      if [[ -z "$STACK" ]]; then
+        echo "Error: --stack requires a non-empty value." >&2
+        exit 1
+      fi
+      shift
+      ;;
     --no-java)
-      NO_JAVA=true
+      EXPLICIT_NO_JAVA=true
       shift
       ;;
     --no-python)
-      NO_PYTHON=true
+      EXPLICIT_NO_PYTHON=true
       shift
       ;;
     --no-wiki)
@@ -88,6 +106,15 @@ if [[ -z "$TARGET_DIR" ]]; then
   usage >&2
   exit 1
 fi
+
+case "$STACK" in
+  auto|node|python|java|bash)
+    ;;
+  *)
+    echo "Error: Invalid --stack '${STACK}' (expected auto, node, python, java, or bash)." >&2
+    exit 1
+    ;;
+esac
 
 resolve_target_abs() {
   local raw="${1//\\//}"
@@ -196,16 +223,105 @@ replace_json_arg_false() {
   mv "$tmp" "$file"
 }
 
+configure_agents_stack() {
+  local file="$1"
+  local run_cmd="$2"
+  local acc_cmd="$3"
+  local tmp
+  tmp="$(mktemp "${file}.tmp.XXXXXX")"
+  awk -v run_cmd="$run_cmd" -v acc_cmd="$acc_cmd" '
+    index($0, "# Replace with your single reproducible start/run command") {
+      print "  " run_cmd
+      next
+    }
+    index($0, "# Replace with your acceptance suite command") {
+      print "  " acc_cmd
+      next
+    }
+    { print }
+  ' "$file" > "$tmp"
+  mv "$tmp" "$file"
+}
+
+has_node_marker=false
+has_python_marker=false
+has_java_marker=false
+[[ -f "${TARGET_ABS}/package.json" ]] && has_node_marker=true
+if [[ -f "${TARGET_ABS}/pyproject.toml" || -f "${TARGET_ABS}/requirements.txt" || -f "${TARGET_ABS}/setup.py" ]]; then
+  has_python_marker=true
+fi
+if [[ -f "${TARGET_ABS}/build.gradle" || -f "${TARGET_ABS}/build.gradle.kts" || -f "${TARGET_ABS}/gradlew" || -f "${TARGET_ABS}/pom.xml" ]]; then
+  has_java_marker=true
+fi
+
+if [[ "$STACK" == "auto" ]]; then
+  if [[ "$has_node_marker" == true ]]; then
+    RESOLVED_STACK="node"
+  elif [[ "$has_python_marker" == true ]]; then
+    RESOLVED_STACK="python"
+  elif [[ "$has_java_marker" == true ]]; then
+    RESOLVED_STACK="java"
+  else
+    RESOLVED_STACK="generic"
+  fi
+else
+  RESOLVED_STACK="$STACK"
+fi
+
+echo "Stack profile: ${RESOLVED_STACK}"
+
+DISABLE_JAVA="$EXPLICIT_NO_JAVA"
+DISABLE_PYTHON="$EXPLICIT_NO_PYTHON"
+case "$RESOLVED_STACK" in
+  node|bash)
+    [[ "$has_java_marker" == false ]] && DISABLE_JAVA=true
+    [[ "$has_python_marker" == false ]] && DISABLE_PYTHON=true
+    ;;
+  python)
+    [[ "$has_java_marker" == false ]] && DISABLE_JAVA=true
+    ;;
+  java)
+    [[ "$has_python_marker" == false ]] && DISABLE_PYTHON=true
+    ;;
+  generic)
+    ;;
+esac
+
 if copy_if_missing "${ENGINE_ROOT}/templates/devcontainer.json" ".devcontainer/devcontainer.json"; then
-  if [[ "$NO_JAVA" == true ]]; then
+  if [[ "$DISABLE_JAVA" == true ]]; then
     replace_json_arg_false "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_JAVA"
   fi
-  if [[ "$NO_PYTHON" == true ]]; then
+  if [[ "$DISABLE_PYTHON" == true ]]; then
     replace_json_arg_false "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_PYTHON"
   fi
 fi
 
-copy_if_missing "${ENGINE_ROOT}/templates/AGENTS.md" "AGENTS.md" || true
+if copy_if_missing "${ENGINE_ROOT}/templates/AGENTS.md" "AGENTS.md"; then
+  case "$RESOLVED_STACK" in
+    node)
+      configure_agents_stack "${TARGET_ABS}/AGENTS.md" \
+        'npm start # or: node src/cli.js' \
+        'for t in tests/acceptance/*.sh; do bash "$t"; done'
+      ;;
+    python)
+      configure_agents_stack "${TARGET_ABS}/AGENTS.md" \
+        'python3 src/main.py # or: python3 -m src' \
+        'for t in tests/acceptance/*.sh; do bash "$t"; done'
+      ;;
+    java)
+      configure_agents_stack "${TARGET_ABS}/AGENTS.md" \
+        './gradlew run # or: mvn exec:java' \
+        'for t in tests/acceptance/*.sh; do bash "$t"; done'
+      ;;
+    bash)
+      configure_agents_stack "${TARGET_ABS}/AGENTS.md" \
+        './src/main.sh' \
+        'for t in tests/acceptance/*.sh; do bash "$t"; done'
+      ;;
+    generic)
+      ;;
+  esac
+fi
 copy_if_missing "${ENGINE_ROOT}/templates/work-order-TEMPLATE.md" "docs/work-orders/TEMPLATE.md" || true
 
 GITIGNORE_DST="${TARGET_ABS}/.gitignore"
@@ -234,7 +350,65 @@ fi
 
 VERIFY_DST="${TARGET_ABS}/scripts/verify.sh"
 if [[ ! -e "$VERIFY_DST" ]]; then
-  printf '#!/usr/bin/env bash\nset -euo pipefail\necho "[verify] checks passed"\n' > "$VERIFY_DST"
+  case "$RESOLVED_STACK" in
+    node)
+      cat <<'EOF' > "$VERIFY_DST"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f package.json ]] && node -e 'const p = require("./package.json"); process.exit(p.scripts && p.scripts.test ? 0 : 1);' 2>/dev/null; then
+  npm test
+else
+  while IFS= read -r -d '' f; do
+    node --check "$f"
+  done < <(find src -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0 2>/dev/null || true)
+fi
+echo "[verify] Node checks passed"
+EOF
+      ;;
+    python)
+      cat <<'EOF' > "$VERIFY_DST"
+#!/usr/bin/env bash
+set -euo pipefail
+if command -v pytest >/dev/null 2>&1 && compgen -G "tests/test_*.py" >/dev/null 2>&1; then
+  pytest -q
+else
+  while IFS= read -r -d '' f; do
+    python3 -m py_compile "$f"
+  done < <(find src -type f -name '*.py' -print0 2>/dev/null || true)
+fi
+echo "[verify] Python checks passed"
+EOF
+      ;;
+    java)
+      cat <<'EOF' > "$VERIFY_DST"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -x ./gradlew ]]; then
+  ./gradlew check
+elif [[ -f pom.xml ]]; then
+  mvn -q test
+else
+  echo "[verify] Java checks passed (configure build tool once added)"
+fi
+EOF
+      ;;
+    bash)
+      cat <<'EOF' > "$VERIFY_DST"
+#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r -d '' f; do
+  bash -n "$f"
+  if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck -S warning "$f"
+  fi
+done < <(find src -type f -name '*.sh' -print0 2>/dev/null || true)
+echo "[verify] Bash checks passed"
+EOF
+      ;;
+    generic)
+      printf '#!/usr/bin/env bash\nset -euo pipefail\necho "[verify] checks passed"\n' > "$VERIFY_DST"
+      ;;
+  esac
   chmod +x "$VERIFY_DST"
   echo "  created: scripts/verify.sh"
 else
