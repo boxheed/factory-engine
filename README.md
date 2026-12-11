@@ -19,6 +19,7 @@ dev/
 │   │       ├── ci.yml           # Lint, unit/stub tests & Docker isolation smoke tests
 │   │       └── maintenance.yml  # Weekly --no-cache rebuild, osv-scanner CVE scan & update alerts
 │   ├── bin/                     # On PATH inside container (/opt/factory/bin)
+│   │   ├── init-project.sh      # Host bootstrapper to scaffold/onboard a sibling project
 │   │   ├── setup-workspace.sh   # Bootstraps /workspace by cloning read-only /repo
 │   │   ├── sync-from-host.sh    # Fast-forwards current (or named) branch from read-only host
 │   │   ├── plan-wo.sh           # Interactive Work Order creation & approval
@@ -102,6 +103,16 @@ For the full threat model, UID/Git permission matrix, container capability harde
 - **Skill Discovery:** [.devcontainer/Dockerfile](.devcontainer/Dockerfile) installs [.devcontainer/skills.json](.devcontainer/skills.json) at `/etc/factory/skills.json` (symlinked into `/home/vscode/.gemini/config/skills.json` and into every stage's ephemeral `$STAGE_HOME/.gemini/config/skills.json` by `run-stage`). It registers `/opt/factory/skills` alongside the `include_only`-allowlisted `/opt/external-skills/obsidian-wiki/skills`, while `run-wo.sh` also passes explicit `${FACTORY_HOME}/skills/factory-*/SKILL.md` paths in stage prompts.
 
 ## Onboarding a Sibling Project
+
+**Fast path (from the parent directory holding `factory-engine`):**
+
+```bash
+./factory-engine/bin/init-project.sh <your-project>
+```
+
+Pass `--no-java` / `--no-python` to skip unneeded toolchains, `--no-wiki` to skip `docs/wiki/`, or `--no-commit` to review before committing. The script is non-destructive on existing repos and sets executable Git modes (`100755`) for `scripts/verify.sh` and `tests/acceptance/smoke.sh`.
+
+Manual checklist:
 
 1. Keep `factory-engine` in a sibling directory named `factory-engine` right next to `<your-project>` (referenced by [templates/devcontainer.json](templates/devcontainer.json)).
 2. Ensure `<your-project>` conforms to the factory contract:

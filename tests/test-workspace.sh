@@ -185,4 +185,88 @@ else
 fi
 assert_eq "$(git -C "$WS5" rev-parse HEAD)" "$WS5_AHEAD_SHA" "diverged refusal preserves workspace HEAD"
 
+# 7. init-project.sh: host bootstrapper for sibling consumer repos
+INIT_SCRIPT="${ENGINE_ROOT}/bin/init-project.sh"
+
+if "$INIT_SCRIPT" --help >/dev/null 2>&1; then
+  pass "init-project.sh --help exits 0"
+else
+  fail "init-project.sh --help failed"
+fi
+
+if "$INIT_SCRIPT" "$ENGINE_ROOT" >/dev/null 2>&1; then
+  fail "init-project.sh allowed targeting ENGINE_ROOT"
+else
+  pass "init-project.sh refuses ENGINE_ROOT"
+fi
+
+if "$INIT_SCRIPT" "${ENGINE_ROOT}/nonexistent-subdir" >/dev/null 2>&1; then
+  fail "init-project.sh allowed targeting inside ENGINE_ROOT"
+else
+  pass "init-project.sh refuses subdirectory inside ENGINE_ROOT"
+fi
+
+TMP7="$(make_temp_dir)"
+HOME7="${TMP7}/home"
+mkdir -p "$HOME7"
+cat <<'EOF' > "${HOME7}/.gitconfig"
+[user]
+  name = Bootstrap Tester
+  email = bootstrap@local
+[commit]
+  gpgsign = false
+EOF
+
+NEW_PROJ="${TMP7}/canary-new"
+HOME="$HOME7" "$INIT_SCRIPT" --no-java --no-python "$NEW_PROJ" >/dev/null 2>&1
+
+assert_file_exists "${NEW_PROJ}/.devcontainer/devcontainer.json" "init-project creates devcontainer.json"
+assert_file_exists "${NEW_PROJ}/AGENTS.md" "init-project creates AGENTS.md"
+assert_file_exists "${NEW_PROJ}/docs/work-orders/TEMPLATE.md" "init-project creates WO template"
+assert_file_exists "${NEW_PROJ}/.gitignore" "init-project creates .gitignore"
+assert_file_exists "${NEW_PROJ}/.gitattributes" "init-project creates .gitattributes"
+assert_file_exists "${NEW_PROJ}/docs/wiki/index.md" "init-project creates docs/wiki/index.md"
+assert_file_exists "${NEW_PROJ}/docs/wiki/log.md" "init-project creates docs/wiki/log.md"
+assert_file_exists "${NEW_PROJ}/scripts/verify.sh" "init-project creates scripts/verify.sh"
+assert_file_exists "${NEW_PROJ}/tests/acceptance/smoke.sh" "init-project creates tests/acceptance/smoke.sh"
+
+DEVCONTAINER_JSON="$(cat "${NEW_PROJ}/.devcontainer/devcontainer.json")"
+assert_contains "$DEVCONTAINER_JSON" '"INSTALL_JAVA": "false"' "init-project --no-java disables Java"
+assert_contains "$DEVCONTAINER_JSON" '"INSTALL_PYTHON": "false"' "init-project --no-python disables Python"
+
+assert_eq "$(git -C "$NEW_PROJ" ls-files -s scripts/verify.sh | awk '{print $1}')" "100755" "init-project stages scripts/verify.sh with 100755"
+assert_eq "$(git -C "$NEW_PROJ" ls-files -s tests/acceptance/smoke.sh | awk '{print $1}')" "100755" "init-project stages tests/acceptance/smoke.sh with 100755"
+assert_eq "$(git -C "$NEW_PROJ" symbolic-ref --short HEAD)" "main" "init-project initializes main branch"
+if git -C "$NEW_PROJ" rev-parse --verify HEAD >/dev/null 2>&1; then
+  pass "init-project creates initial commit"
+else
+  fail "init-project failed to create initial commit"
+fi
+
+# 7b. Existing repo: preserves AGENTS.md, updates .gitignore, adds missing files, does not auto-commit
+EXIST_PROJ="${TMP7}/canary-existing"
+init_git_repo "$EXIST_PROJ"
+printf '# Custom Guide\n' > "${EXIST_PROJ}/AGENTS.md"
+printf 'node_modules/\n' > "${EXIST_PROJ}/.gitignore"
+git -C "$EXIST_PROJ" add AGENTS.md .gitignore
+git -C "$EXIST_PROJ" commit -q -m "chore: initial app"
+EXIST_HEAD="$(git -C "$EXIST_PROJ" rev-parse HEAD)"
+
+HOME="$HOME7" "$INIT_SCRIPT" "$EXIST_PROJ" >/dev/null 2>&1
+assert_eq "$(cat "${EXIST_PROJ}/AGENTS.md")" "# Custom Guide" "init-project preserves existing AGENTS.md"
+assert_contains "$(cat "${EXIST_PROJ}/.gitignore")" ".worktrees/" "init-project appends .worktrees/ to existing .gitignore"
+assert_file_exists "${EXIST_PROJ}/scripts/verify.sh" "init-project adds missing scripts/verify.sh to existing repo"
+assert_file_exists "${EXIST_PROJ}/docs/work-orders/TEMPLATE.md" "init-project adds missing WO template to existing repo"
+assert_eq "$(git -C "$EXIST_PROJ" rev-parse HEAD)" "$EXIST_HEAD" "init-project does not auto-commit over existing history"
+
+# 7c. --no-wiki --no-commit skips wiki and leaves repo without HEAD commit
+NOWIKI_PROJ="${TMP7}/canary-nowiki"
+HOME="$HOME7" "$INIT_SCRIPT" --no-wiki --no-commit "$NOWIKI_PROJ" >/dev/null 2>&1
+assert_dir_missing "${NOWIKI_PROJ}/docs/wiki" "init-project --no-wiki skips docs/wiki"
+if git -C "$NOWIKI_PROJ" rev-parse --verify HEAD >/dev/null 2>&1; then
+  fail "init-project --no-commit unexpectedly created HEAD commit"
+else
+  pass "init-project --no-commit leaves repo without HEAD commit"
+fi
+
 finish_tests "test-workspace"
