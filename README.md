@@ -20,6 +20,7 @@ dev/
 │   │       └── maintenance.yml  # Weekly --no-cache rebuild, osv-scanner CVE scan & update alerts
 │   ├── bin/                     # On PATH inside container (/opt/factory/bin)
 │   │   ├── init-project.sh      # Host bootstrapper to scaffold/onboard a sibling project
+│   │   ├── setup-container.sh   # Guided container onboarding (Git identity, agy login, contract check)
 │   │   ├── setup-workspace.sh   # Bootstraps /workspace by cloning read-only /repo
 │   │   ├── sync-from-host.sh    # Fast-forwards current (or named) branch from read-only host
 │   │   ├── plan-wo.sh           # Interactive Work Order creation & approval
@@ -56,8 +57,12 @@ For the full threat model, UID/Git permission matrix, container capability harde
 
 ## Daily Workflow
 
-1. **First-time `agy` sign-in (or after container rebuilds):**
-   Open a terminal inside the project devcontainer and run `agy` once to complete interactive OAuth login (or set `GEMINI_API_KEY`). Stage runs copy allowlisted auth files automatically into each stage's ephemeral `HOME`.
+1. **First-time container onboarding (or after container rebuilds):**
+   `init-project.sh` seeds your host Git `user.name`/`user.email` into the repo so `setup-workspace.sh` propagates them automatically into `/workspace`, and [templates/devcontainer.json](templates/devcontainer.json) mounts shared `factory-agy-cli` and `factory-agy-config` Docker volumes so your `agy` OAuth sign-in persists across rebuilds and sibling projects. Open a terminal inside the project devcontainer and run:
+   ```bash
+   setup-container.sh
+   ```
+   It verifies `/workspace`, Git identity, `agy` login (or `GEMINI_API_KEY`), role model IDs, and the project contract checks (`setup-container.sh --check` runs non-interactively). Stage runs copy allowlisted auth files automatically into each stage's ephemeral `HOME`.
 2. **Plan a Work Order:**
    ```bash
    plan-wo.sh csv-export

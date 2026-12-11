@@ -14,7 +14,9 @@
   "mounts": [
     "source=${localWorkspaceFolder},target=/repo,type=bind,readonly",
     "source=${localWorkspaceFolder}/../factory-engine,target=/opt/factory,type=bind,readonly",
-    "source=${localWorkspaceFolderBasename}-outbox,target=/outbox,type=volume"
+    "source=${localWorkspaceFolderBasename}-outbox,target=/outbox,type=volume",
+    "source=factory-agy-cli,target=/home/vscode/.gemini/antigravity-cli,type=volume",
+    "source=factory-agy-config,target=/home/vscode/.config/antigravity,type=volume"
   ],
   "remoteUser": "vscode",
   "runArgs": [

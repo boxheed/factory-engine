@@ -40,10 +40,17 @@ if touch /etc/factory/skills.json 2>/dev/null || touch /home/vscode/.gemini/conf
 fi
 test "$(stat -c '%a' /outbox)" = "700"
 test "$(stat -c '%a' /home/vscode)" = "700"
+for auth_dir in /home/vscode/.gemini/antigravity-cli /home/vscode/.config/antigravity; do
+  test -d "$auth_dir"
+  test -w "$auth_dir"
+  test "$(stat -c '%a' "$auth_dir")" = "700"
+done
 
 # System-wide Git hooks & PATH wiring
 test "$(git config --system --get core.hooksPath)" = "/opt/factory/githooks"
 command -v setup-workspace.sh >/dev/null
+command -v setup-container.sh >/dev/null
+setup-container.sh --help >/dev/null
 command -v sync-from-host.sh >/dev/null
 sync-from-host.sh --help >/dev/null
 command -v run-wo.sh >/dev/null
@@ -146,6 +153,8 @@ case "${FACTORY_ROLE:-}" in
       exit 1
     fi
     assert_eacces /home/vscode/probe
+    assert_eacces /home/vscode/.gemini/antigravity-cli/probe
+    assert_eacces /home/vscode/.config/antigravity/probe
     assert_eacces /home/vscode/.factory/hmac.key
     if test -r /home/vscode/.factory/hmac.key; then
       echo "ERROR: factory-build can read orchestrator HMAC key!" >&2

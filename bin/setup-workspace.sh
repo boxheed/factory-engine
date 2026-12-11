@@ -56,6 +56,22 @@ if ! git -C "$HOST_REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
   fail "'${HOST_REPO_DIR}' is not a valid Git repository."
 fi
 
+sync_git_identity() {
+  local host_user_name host_user_email
+  if ! git -C "$WORKSPACE_DIR" config user.name >/dev/null 2>&1; then
+    host_user_name="$(git -C "$HOST_REPO_DIR" config --local user.name 2>/dev/null || true)"
+    if [[ -n "$host_user_name" ]]; then
+      git -C "$WORKSPACE_DIR" config user.name "$host_user_name"
+    fi
+  fi
+  if ! git -C "$WORKSPACE_DIR" config user.email >/dev/null 2>&1; then
+    host_user_email="$(git -C "$HOST_REPO_DIR" config --local user.email 2>/dev/null || true)"
+    if [[ -n "$host_user_email" ]]; then
+      git -C "$WORKSPACE_DIR" config user.email "$host_user_email"
+    fi
+  fi
+}
+
 # If /workspace already exists (persisted Docker volume across rebuilds), validate
 # that it belongs to the same repository, fetch latest commits read-only, and re-lock hooks.
 if [[ -e "${WORKSPACE_DIR}/.git" ]]; then
@@ -79,6 +95,7 @@ if [[ -e "${WORKSPACE_DIR}/.git" ]]; then
   fi
 
   git -C "$WORKSPACE_DIR" fetch --quiet host --prune || log "Note: could not fetch from '${HOST_REPO_DIR}'."
+  sync_git_identity
   factory_enforce_hooks_path "$WORKSPACE_DIR"
   log "Workspace at '${WORKSPACE_DIR}' is already configured and fetched refs from read-only remote 'host' (run 'sync-from-host.sh' to fast-forward your current branch)."
   exit 0
@@ -110,18 +127,7 @@ if [[ -n "$host_origin_url" ]]; then
 fi
 
 # Ensure Git identity exists locally in /workspace so human/factory commits work out of the box.
-if ! git -C "$WORKSPACE_DIR" config user.name >/dev/null 2>&1; then
-  host_user_name="$(git -C "$HOST_REPO_DIR" config --local user.name 2>/dev/null || true)"
-  if [[ -n "$host_user_name" ]]; then
-    git -C "$WORKSPACE_DIR" config user.name "$host_user_name"
-  fi
-fi
-if ! git -C "$WORKSPACE_DIR" config user.email >/dev/null 2>&1; then
-  host_user_email="$(git -C "$HOST_REPO_DIR" config --local user.email 2>/dev/null || true)"
-  if [[ -n "$host_user_email" ]]; then
-    git -C "$WORKSPACE_DIR" config user.email "$host_user_email"
-  fi
-fi
+sync_git_identity
 
 factory_enforce_hooks_path "$WORKSPACE_DIR"
 log "Workspace setup complete (read-only host remote: 'host' -> '${HOST_REPO_DIR}')."

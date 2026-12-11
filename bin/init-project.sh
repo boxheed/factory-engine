@@ -151,6 +151,17 @@ elif git -C "$TARGET_ABS" rev-parse --verify HEAD >/dev/null 2>&1; then
   HAS_COMMITS=true
 fi
 
+# Seed repo-local Git identity from host config so setup-workspace.sh can
+# propagate it into /workspace without mounting host ~/.gitconfig.
+host_git_name="${GIT_AUTHOR_NAME:-$(git config user.name 2>/dev/null || true)}"
+host_git_email="${GIT_AUTHOR_EMAIL:-$(git config user.email 2>/dev/null || true)}"
+if [[ -z "$(git -C "$TARGET_ABS" config --local user.name 2>/dev/null || true)" && -n "$host_git_name" ]]; then
+  git -C "$TARGET_ABS" config --local user.name "$host_git_name"
+fi
+if [[ -z "$(git -C "$TARGET_ABS" config --local user.email 2>/dev/null || true)" && -n "$host_git_email" ]]; then
+  git -C "$TARGET_ABS" config --local user.email "$host_git_email"
+fi
+
 mkdir -p \
   "${TARGET_ABS}/.devcontainer" \
   "${TARGET_ABS}/docs/work-orders" \
@@ -274,7 +285,7 @@ echo "=== Next Steps for ${PROJECT_NAME} ==="
 echo "1. Customize AGENTS.md, scripts/verify.sh, and starter code in src/ (and commit if updated)."
 echo "2. Open ${TARGET_ABS} in VS Code and run: Dev Containers: Rebuild and Reopen in Container"
 echo "3. Inside the container terminal:"
-echo "     agy                                        # first-time login"
+echo "     setup-container.sh                         # guided Git identity, agy login & pre-flight check"
 echo "     plan-wo.sh my-first-feature"
 echo "     run-wo.sh docs/work-orders/WO-001-my-first-feature.md"
 echo "     ship-wo.sh docs/work-orders/WO-001-my-first-feature.md"

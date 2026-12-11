@@ -5,7 +5,7 @@
 ## Repository Map
 
 - `lib/common.sh` — Single source of truth for config defaults, `FACTORY_PROTECTED_PATHS`, `factory_guard_git`, per-stage UID permissions, and HMAC helpers.
-- `bin/` — Orchestration CLIs (`setup-workspace.sh`, `sync-from-host.sh`, `plan-wo.sh`, `run-wo.sh`, `ship-wo.sh`, `lint-wiki.sh`, `check-updates.sh`).
+- `bin/` — Orchestration CLIs (`init-project.sh`, `setup-container.sh`, `setup-workspace.sh`, `sync-from-host.sh`, `plan-wo.sh`, `run-wo.sh`, `ship-wo.sh`, `lint-wiki.sh`, `check-updates.sh`).
 - `githooks/pre-commit` — System-wide `core.hooksPath` hook enforcing `FACTORY_ROLE` path bounds.
 - `skills/*/SKILL.md` — First-party Ring-0 skills (`factory-plan`, `factory-build`, `factory-qa`, `factory-review`).
 - `.devcontainer/` — Multi-stage `Dockerfile` (`runtime` & `engine-dev`), root-owned `run-stage` launcher, and `skills.json` registry.

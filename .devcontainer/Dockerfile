@@ -72,8 +72,16 @@ RUN chown root:root /etc/factory /etc/factory/skills.json \
   && chmod 0755 /etc/factory \
   && chmod 0644 /etc/factory/skills.json \
   && mkdir -p "/home/${USERNAME}/.gemini/config" \
+    "/home/${USERNAME}/.gemini/antigravity-cli" \
+    "/home/${USERNAME}/.config/antigravity" \
   && ln -s /etc/factory/skills.json "/home/${USERNAME}/.gemini/config/skills.json" \
   && chown "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.gemini" \
+    "/home/${USERNAME}/.gemini/antigravity-cli" \
+    "/home/${USERNAME}/.config" \
+    "/home/${USERNAME}/.config/antigravity" \
+  && chmod 0700 "/home/${USERNAME}/.gemini/antigravity-cli" \
+    "/home/${USERNAME}/.config" \
+    "/home/${USERNAME}/.config/antigravity" \
   && chown -R root:root "/home/${USERNAME}/.gemini/config" \
   && chmod 0755 "/home/${USERNAME}/.gemini/config"
 

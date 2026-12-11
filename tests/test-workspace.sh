@@ -23,12 +23,13 @@ make_clean_host_repo() {
 TMP1="$(make_temp_dir)"
 HOST1="${TMP1}/repo"
 WS1="${TMP1}/workspace"
-mkdir -p "$WS1"
+HOME1="${TMP1}/home-empty"
+mkdir -p "$WS1" "$HOME1"
 make_clean_host_repo "$HOST1"
 git -C "$HOST1" remote add origin "https://example.invalid/org/demo.git"
 chmod -R a-w "$HOST1"
 
-if FACTORY_HOOKS_DIR="${ENGINE_ROOT}/githooks" "$SETUP_SCRIPT" "$HOST1" "$WS1" >/dev/null 2>&1; then
+if HOME="$HOME1" FACTORY_HOOKS_DIR="${ENGINE_ROOT}/githooks" "$SETUP_SCRIPT" "$HOST1" "$WS1" >/dev/null 2>&1; then
   pass "setup-workspace succeeds against strictly read-only host repo"
 else
   fail "setup-workspace failed against read-only host repo"
@@ -39,22 +40,28 @@ assert_eq "$(git -C "$WS1" remote get-url host)" "$HOST1" "workspace 'host' remo
 assert_eq "$(git -C "$WS1" remote get-url origin)" "https://example.invalid/org/demo.git" "workspace preserves upstream origin URL"
 assert_eq "$(git -C "$WS1" config --get core.hooksPath)" "${ENGINE_ROOT}/githooks" "workspace core.hooksPath configured"
 assert_eq "$(git -C "$HOST1" symbolic-ref --short HEAD)" "main" "host repo HEAD remains attached and untouched"
+assert_eq "$(HOME="$HOME1" git -C "$WS1" config --local user.name 2>/dev/null || true)" "Test User" "setup-workspace propagates local user.name on fresh clone"
+assert_eq "$(HOME="$HOME1" git -C "$WS1" config --local user.email 2>/dev/null || true)" "test@local" "setup-workspace propagates local user.email on fresh clone"
 
-# 2. Idempotent re-run fetches new host commits read-only
+# 2. Idempotent re-run fetches new host commits read-only and backfills missing Git identity
 chmod -R u+w "$HOST1"
 printf 'second commit\n' >> "${HOST1}/README.md"
 git -C "$HOST1" add README.md
 git -C "$HOST1" commit -q -m "host update"
 HOST1_NEW_SHA="$(git -C "$HOST1" rev-parse HEAD)"
 chmod -R a-w "$HOST1"
+git -C "$WS1" config --local --unset-all user.name 2>/dev/null || true
+git -C "$WS1" config --local --unset-all user.email 2>/dev/null || true
 
-if FACTORY_HOOKS_DIR="${ENGINE_ROOT}/githooks" "$SETUP_SCRIPT" "$HOST1" "$WS1" >/dev/null 2>&1; then
+if HOME="$HOME1" FACTORY_HOOKS_DIR="${ENGINE_ROOT}/githooks" "$SETUP_SCRIPT" "$HOST1" "$WS1" >/dev/null 2>&1; then
   pass "setup-workspace idempotent re-run succeeds on existing workspace"
 else
   fail "setup-workspace idempotent re-run failed"
 fi
 
 assert_eq "$(git -C "$WS1" rev-parse host/main)" "$HOST1_NEW_SHA" "idempotent re-run fetches new commits from host remote"
+assert_eq "$(HOME="$HOME1" git -C "$WS1" config --local user.name 2>/dev/null || true)" "Test User" "setup-workspace backfills local user.name on idempotent re-run"
+assert_eq "$(HOME="$HOME1" git -C "$WS1" config --local user.email 2>/dev/null || true)" "test@local" "setup-workspace backfills local user.email on idempotent re-run"
 
 # 3. Rejects non-empty non-git target directory
 TMP2="$(make_temp_dir)"
@@ -236,6 +243,8 @@ assert_contains "$DEVCONTAINER_JSON" '"INSTALL_PYTHON": "false"' "init-project -
 
 assert_eq "$(git -C "$NEW_PROJ" ls-files -s scripts/verify.sh | awk '{print $1}')" "100755" "init-project stages scripts/verify.sh with 100755"
 assert_eq "$(git -C "$NEW_PROJ" ls-files -s tests/acceptance/smoke.sh | awk '{print $1}')" "100755" "init-project stages tests/acceptance/smoke.sh with 100755"
+assert_eq "$(git -C "$NEW_PROJ" config --local user.name 2>/dev/null || true)" "Bootstrap Tester" "init-project seeds local git user.name from host"
+assert_eq "$(git -C "$NEW_PROJ" config --local user.email 2>/dev/null || true)" "bootstrap@local" "init-project seeds local git user.email from host"
 assert_eq "$(git -C "$NEW_PROJ" symbolic-ref --short HEAD)" "main" "init-project initializes main branch"
 if git -C "$NEW_PROJ" rev-parse --verify HEAD >/dev/null 2>&1; then
   pass "init-project creates initial commit"
@@ -268,5 +277,85 @@ if git -C "$NOWIKI_PROJ" rev-parse --verify HEAD >/dev/null 2>&1; then
 else
   pass "init-project --no-commit leaves repo without HEAD commit"
 fi
+
+# 8. setup-container.sh: guided container onboarding and pre-flight checks (stubbed agy)
+SETUP_CONTAINER_SCRIPT="${ENGINE_ROOT}/bin/setup-container.sh"
+
+if "$SETUP_CONTAINER_SCRIPT" --help >/dev/null 2>&1; then
+  pass "setup-container.sh --help exits 0"
+else
+  fail "setup-container.sh --help failed"
+fi
+
+TMP8="$(make_temp_dir)"
+STUB8="${TMP8}/agy"
+cat <<'EOF' > "$STUB8"
+#!/usr/bin/env bash
+if [[ "${1:-}" == "models" ]]; then
+  cat <<'MODELS'
+gemini-4-neon-high            Gemini 4 Neon High
+gemini-pro-orchestrator-neon  Gemini Pro Orchestrator
+gemini-4-hydrogen-high        Gemini 4 Hydrogen High
+claude-sonnet-5-5-medium      Claude Sonnet 5.5 Medium
+MODELS
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$STUB8"
+
+HOME8_VALID="${TMP8}/home-valid"
+mkdir -p "$HOME8_VALID"
+cat <<'EOF' > "${HOME8_VALID}/.gitconfig"
+[user]
+  name = Container Tester
+  email = container@local
+[commit]
+  gpgsign = false
+EOF
+
+PROJ8="${TMP8}/proj"
+HOME="$HOME8_VALID" "$INIT_SCRIPT" --no-java --no-python "$PROJ8" >/dev/null 2>&1
+
+HOME8_EMPTY="${TMP8}/home-empty"
+mkdir -p "$HOME8_EMPTY"
+
+PROJ8_NOID="${TMP8}/proj-noid"
+HOME="$HOME8_EMPTY" "$INIT_SCRIPT" --no-java --no-python --no-commit "$PROJ8_NOID" >/dev/null 2>&1
+git -C "$PROJ8_NOID" config --local --unset-all user.name 2>/dev/null || true
+git -C "$PROJ8_NOID" config --local --unset-all user.email 2>/dev/null || true
+
+if (cd "$PROJ8_NOID" && HOME="$HOME8_EMPTY" FACTORY_ISOLATE_UID=0 AGY_BIN="$STUB8" "$SETUP_CONTAINER_SCRIPT" --check >/dev/null 2>&1); then
+  fail "setup-container.sh --check passed when git user.name/user.email unset"
+else
+  pass "setup-container.sh --check fails when git identity is unset"
+fi
+
+if (cd "$PROJ8" && HOME="$HOME8_VALID" FACTORY_ISOLATE_UID=0 AGY_BIN="$STUB8" REVIEW_MODEL="missing-model" "$SETUP_CONTAINER_SCRIPT" --check >/dev/null 2>&1); then
+  fail "setup-container.sh --check passed with unknown REVIEW_MODEL"
+else
+  pass "setup-container.sh --check fails when REVIEW_MODEL is missing from agy models"
+fi
+
+if (cd "$PROJ8" && HOME="$HOME8_VALID" FACTORY_ISOLATE_UID=0 AGY_BIN="$STUB8" "$SETUP_CONTAINER_SCRIPT" --check >/dev/null 2>&1); then
+  pass "setup-container.sh --check passes on valid project with git identity and stub models"
+else
+  fail "setup-container.sh --check failed on valid project"
+fi
+
+if (cd "$PROJ8_NOID" && printf 'Jane Dev\njane@example.com\n' | HOME="$HOME8_EMPTY" FACTORY_ISOLATE_UID=0 AGY_BIN="$STUB8" "$SETUP_CONTAINER_SCRIPT" >/dev/null 2>&1); then
+  pass "setup-container.sh interactive configures git identity"
+else
+  fail "setup-container.sh interactive failed to configure git identity"
+fi
+assert_eq "$(HOME="$HOME8_EMPTY" git config --global user.name 2>/dev/null || true)" "Jane Dev" "setup-container.sh saved global git user.name"
+assert_eq "$(HOME="$HOME8_EMPTY" git config --global user.email 2>/dev/null || true)" "jane@example.com" "setup-container.sh saved global git user.email"
+
+if (cd "$PROJ8" && printf 'gemini-4-neon-high\ny\n' | HOME="$HOME8_VALID" FACTORY_ISOLATE_UID=0 AGY_BIN="$STUB8" REVIEW_MODEL="missing-model" "$SETUP_CONTAINER_SCRIPT" >/dev/null 2>&1); then
+  pass "setup-container.sh interactive resolves missing model override"
+else
+  fail "setup-container.sh interactive failed on missing model override"
+fi
+assert_contains "$(cat "${HOME8_VALID}/.bashrc")" 'export REVIEW_MODEL="gemini-4-neon-high"' "setup-container.sh persisted REVIEW_MODEL override to ~/.bashrc"
 
 finish_tests "test-workspace"

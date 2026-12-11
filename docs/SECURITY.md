@@ -16,7 +16,8 @@ This document details the Ring-0 containment model, per-stage UID isolation, con
 | `/etc/factory/skills.json` | `root:root` | `0644` | Canonical skill registry (symlinked into `/home/vscode/.gemini/config/skills.json` and each stage's ephemeral `HOME`). |
 | `/usr/local/bin/agy` | `root:root` | `0755` | `agy` CLI binary, immutable to both `vscode` and stage UIDs. |
 | `/usr/local/libexec/factory/run-stage` | `root:root` | `0755` | Root-owned stage launcher invoked via one-way `sudo`. |
-| `/home/vscode` | `vscode:vscode` | `0700` | Human/orchestrator config, interactive `agy` auth, and `~/.factory/hmac.key`. |
+| `/home/vscode` | `vscode:vscode` | `0700` | Human/orchestrator config and `~/.factory/hmac.key`. |
+| `factory-agy-cli` / `factory-agy-config` | Docker named volumes (`vscode:vscode`) | `0700` | Persistent interactive `agy` auth (`/home/vscode/.gemini/antigravity-cli`, `/home/vscode/.config/antigravity`) shared across rebuilds and projects; copied via allowlist into ephemeral `STAGE_HOME`, inaccessible to `factory-*` UIDs. |
 | `/outbox` | `vscode:vscode` | `0700` | Verified Git bundles and archived run logs awaiting human pull. |
 | `/workspace/.worktrees/.logs/` | `vscode:vscode` | `0700` | Stage logs, attempt counters, locks, `trailers.txt`, and `trailers.txt.hmac`. |
 
