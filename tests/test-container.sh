@@ -57,8 +57,19 @@ docker run --rm \
   bash /workspaces/factory-engine/tests/run-all.sh
 
 echo "=== [3/3] Verifying isolation, read-only mounts, and bootstrap inside runtime ==="
+docker run --rm --user root \
+  --cap-drop=ALL \
+  --cap-add=CHOWN \
+  --cap-add=SETUID \
+  --cap-add=SETGID \
+  --cap-add=AUDIT_WRITE \
+  --pids-limit=512 \
+  "$IMAGE_RUNTIME" \
+  sh -c 'touch /tmp/ide-probe.sh && chown vscode: /tmp/ide-probe.sh'
+
 docker run --rm \
   --cap-drop=ALL \
+  --cap-add=CHOWN \
   --cap-add=SETUID \
   --cap-add=SETGID \
   --cap-add=AUDIT_WRITE \

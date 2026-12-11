@@ -63,8 +63,8 @@ After every stage exits, `run-stage --cleanup` normalizes modes (`u+rwX,g+rwX,o-
 ## 3. Container Capability Hardening
 
 - **Container `runArgs`** ([templates/devcontainer.json](../templates/devcontainer.json)):
-  - `--cap-drop=ALL`: drops 11 of Docker's 14 default capabilities (`NET_RAW`, `CHOWN`, `FOWNER`, `KILL`, `SYS_CHROOT`, `SETFCAP`, `MKNOD`, `NET_BIND_SERVICE`, etc.).
-  - `--cap-add=SETUID`, `--cap-add=SETGID`, `--cap-add=AUDIT_WRITE`: minimal 3 capabilities required for `vscode`'s one-way `sudo` transition into `factory-*`.
+  - `--cap-drop=ALL`: drops 10 of Docker's 14 default capabilities (`NET_RAW`, `FOWNER`, `KILL`, `SYS_CHROOT`, `SETFCAP`, `MKNOD`, `NET_BIND_SERVICE`, etc.).
+  - `--cap-add=CHOWN`, `--cap-add=SETUID`, `--cap-add=SETGID`, `--cap-add=AUDIT_WRITE`: minimal 4 capabilities required for host-initiated IDE Dev Containers attach (`docker exec -u root ... chown vscode:` on its bootstrap script) and `vscode`'s one-way `sudo` transition into `factory-*`. Runtime processes under `vscode` and `factory-*` remain at `CapEff: 0000000000000000` with zero root escalation.
   - `--pids-limit=512`: bounds runaway build/test forks without starving Node/Python/JVM builds.
 - **Per-Stage `NoNewPrivs`:** `run-stage` invokes `agy` via `setpriv --no-new-privs`, irreversibly setting `NoNewPrivs: 1` across the entire agent process tree.
 

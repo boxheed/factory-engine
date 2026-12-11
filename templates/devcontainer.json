@@ -19,12 +19,13 @@
   "remoteUser": "vscode",
   "runArgs": [
     "--cap-drop=ALL",
+    "--cap-add=CHOWN",
     "--cap-add=SETUID",
     "--cap-add=SETGID",
     "--cap-add=AUDIT_WRITE",
     "--pids-limit=512"
   ],
-  "postCreateCommand": "/opt/factory/bin/setup-workspace.sh /repo /workspace",
+  "postStartCommand": "/opt/factory/bin/setup-workspace.sh /repo /workspace",
   "containerEnv": {
     "FACTORY_HOME": "/opt/factory",
     "FACTORY_OUTBOX_DIR": "/outbox"

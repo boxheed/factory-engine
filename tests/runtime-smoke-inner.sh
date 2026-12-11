@@ -8,7 +8,7 @@ echo "[smoke] user=$(id -un) uid=$(id -u)"
 test "$(id -un)" = "vscode"
 test "$(id -u)" -ne 0
 test "$(awk '/^CapEff:/ {print $2}' /proc/self/status)" = "0000000000000000"
-test "$(awk '/^CapBnd:/ {print $2}' /proc/self/status)" = "00000000200000c0"
+test "$(awk '/^CapBnd:/ {print $2}' /proc/self/status)" = "00000000200000c1"
 
 # Verify one-way sudo boundary: zero root escalation, zero arbitrary command execution
 if sudo -n -u root true 2>/dev/null; then
