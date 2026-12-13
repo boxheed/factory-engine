@@ -314,6 +314,75 @@ assert_contains "$PY_DEVCONTAINER" '"INSTALL_PYTHON": "true"' "init-project auto
 assert_contains "$PY_AGENTS" "python3 src/main.py" "init-project auto-detected Python sets Python run command in AGENTS.md"
 assert_contains "$(cat "${PY_PROJ}/scripts/verify.sh")" "py_compile" "init-project auto-detected Python writes Python verify.sh"
 
+GO_PROJ="${TMP7}/canary-go"
+HOME="$HOME7" "$INIT_SCRIPT" --stack go "$GO_PROJ" >/dev/null 2>&1
+GO_DEVCONTAINER="$(cat "${GO_PROJ}/.devcontainer/devcontainer.json")"
+GO_AGENTS="$(cat "${GO_PROJ}/AGENTS.md")"
+assert_contains "$GO_DEVCONTAINER" '"INSTALL_JAVA": "false"' "init-project --stack go disables Java"
+assert_contains "$GO_DEVCONTAINER" '"INSTALL_PYTHON": "false"' "init-project --stack go disables Python"
+assert_contains "$GO_DEVCONTAINER" '"INSTALL_GO": "true"' "init-project --stack go enables Go"
+assert_contains "$GO_DEVCONTAINER" '"INSTALL_RUST": "false"' "init-project --stack go disables Rust"
+assert_contains "$GO_AGENTS" "go run ./..." "init-project --stack go sets Go run command in AGENTS.md"
+if grep -qF '# Replace with your' "${GO_PROJ}/AGENTS.md"; then
+  fail "init-project --stack go left placeholder in AGENTS.md"
+else
+  pass "init-project --stack go removes placeholders from AGENTS.md"
+fi
+if (cd "$GO_PROJ" && ./scripts/verify.sh >/dev/null 2>&1); then
+  pass "init-project --stack go generates working scripts/verify.sh"
+else
+  fail "init-project --stack go generated failing scripts/verify.sh"
+fi
+
+RUST_PROJ="${TMP7}/canary-rust"
+HOME="$HOME7" "$INIT_SCRIPT" --stack rust "$RUST_PROJ" >/dev/null 2>&1
+RUST_DEVCONTAINER="$(cat "${RUST_PROJ}/.devcontainer/devcontainer.json")"
+RUST_AGENTS="$(cat "${RUST_PROJ}/AGENTS.md")"
+assert_contains "$RUST_DEVCONTAINER" '"INSTALL_JAVA": "false"' "init-project --stack rust disables Java"
+assert_contains "$RUST_DEVCONTAINER" '"INSTALL_PYTHON": "false"' "init-project --stack rust disables Python"
+assert_contains "$RUST_DEVCONTAINER" '"INSTALL_GO": "false"' "init-project --stack rust disables Go"
+assert_contains "$RUST_DEVCONTAINER" '"INSTALL_RUST": "true"' "init-project --stack rust enables Rust"
+assert_contains "$RUST_AGENTS" "cargo run --target-dir /tmp/cargo-target --quiet --" "init-project --stack rust sets Rust run command in AGENTS.md"
+if grep -qF '# Replace with your' "${RUST_PROJ}/AGENTS.md"; then
+  fail "init-project --stack rust left placeholder in AGENTS.md"
+else
+  pass "init-project --stack rust removes placeholders from AGENTS.md"
+fi
+if (cd "$RUST_PROJ" && ./scripts/verify.sh >/dev/null 2>&1); then
+  pass "init-project --stack rust generates working scripts/verify.sh"
+else
+  fail "init-project --stack rust generated failing scripts/verify.sh"
+fi
+
+AUTO_GO_PROJ="${TMP7}/existing-go"
+mkdir -p "$AUTO_GO_PROJ"
+printf 'module example.com/demo\n\ngo 1.24\n' > "${AUTO_GO_PROJ}/go.mod"
+HOME="$HOME7" "$INIT_SCRIPT" "$AUTO_GO_PROJ" >/dev/null 2>&1
+AUTO_GO_DEVCONTAINER="$(cat "${AUTO_GO_PROJ}/.devcontainer/devcontainer.json")"
+assert_contains "$AUTO_GO_DEVCONTAINER" '"INSTALL_GO": "true"' "init-project auto-detected Go enables Go"
+assert_contains "$AUTO_GO_DEVCONTAINER" '"INSTALL_JAVA": "false"' "init-project auto-detected Go disables Java"
+assert_contains "$(cat "${AUTO_GO_PROJ}/scripts/verify.sh")" "go vet ./..." "init-project auto-detected Go writes Go verify.sh"
+
+AUTO_RUST_PROJ="${TMP7}/existing-rust"
+mkdir -p "$AUTO_RUST_PROJ"
+printf '[package]\nname = "demo"\nversion = "0.1.0"\n' > "${AUTO_RUST_PROJ}/Cargo.toml"
+HOME="$HOME7" "$INIT_SCRIPT" "$AUTO_RUST_PROJ" >/dev/null 2>&1
+AUTO_RUST_DEVCONTAINER="$(cat "${AUTO_RUST_PROJ}/.devcontainer/devcontainer.json")"
+assert_contains "$AUTO_RUST_DEVCONTAINER" '"INSTALL_RUST": "true"' "init-project auto-detected Rust enables Rust"
+assert_contains "$AUTO_RUST_DEVCONTAINER" '"INSTALL_JAVA": "false"' "init-project auto-detected Rust disables Java"
+assert_contains "$(cat "${AUTO_RUST_PROJ}/scripts/verify.sh")" "cargo check --all-targets" "init-project auto-detected Rust writes Rust verify.sh"
+
+POLY_PROJ="${TMP7}/canary-poly"
+HOME="$HOME7" "$INIT_SCRIPT" --stack node --go --rust "$POLY_PROJ" >/dev/null 2>&1
+POLY_DEVCONTAINER="$(cat "${POLY_PROJ}/.devcontainer/devcontainer.json")"
+assert_contains "$POLY_DEVCONTAINER" '"INSTALL_GO": "true"' "init-project --go overrides stack default to enable Go"
+assert_contains "$POLY_DEVCONTAINER" '"INSTALL_RUST": "true"' "init-project --rust overrides stack default to enable Rust"
+assert_contains "$POLY_DEVCONTAINER" '"INSTALL_JAVA": "false"' "init-project --stack node --go --rust keeps Java disabled"
+
+NOGO_PROJ="${TMP7}/canary-nogo"
+HOME="$HOME7" "$INIT_SCRIPT" --stack go --no-go "$NOGO_PROJ" >/dev/null 2>&1
+assert_contains "$(cat "${NOGO_PROJ}/.devcontainer/devcontainer.json")" '"INSTALL_GO": "false"' "init-project --no-go overrides --stack go to disable Go"
+
 # 8. setup-container.sh: guided container onboarding and pre-flight checks (stubbed agy)
 SETUP_CONTAINER_SCRIPT="${ENGINE_ROOT}/bin/setup-container.sh"
 

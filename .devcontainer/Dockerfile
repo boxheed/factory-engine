@@ -8,6 +8,8 @@ ARG USER_UID=1001
 ARG USER_GID=1001
 ARG INSTALL_JAVA=true
 ARG INSTALL_PYTHON=true
+ARG INSTALL_GO=false
+ARG INSTALL_RUST=false
 ARG OBSIDIAN_WIKI_REPO="https://github.com/Ar9av/obsidian-wiki.git"
 ARG OBSIDIAN_WIKI_REF="eff344467d818fb19d7419571ccb6020c8299c39"
 
@@ -44,6 +46,14 @@ RUN if [ "${INSTALL_JAVA}" = "true" ]; then \
 
 RUN if [ "${INSTALL_PYTHON}" = "true" ]; then \
       install_packages python3-venv python3-pip pipx; \
+    fi
+
+RUN if [ "${INSTALL_GO}" = "true" ]; then \
+      install_packages golang-go build-essential; \
+    fi
+
+RUN if [ "${INSTALL_RUST}" = "true" ]; then \
+      install_packages rustc cargo rust-clippy rustfmt build-essential pkg-config libssl-dev; \
     fi
 
 # Pre-create container mount points with strict ownership:

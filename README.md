@@ -119,10 +119,10 @@ See **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** for the complete walk
 **Fast path (from the parent directory holding `factory-engine`):**
 
 ```bash
-./factory-engine/bin/init-project.sh [--stack auto|node|python|java|bash] <your-project>
+./factory-engine/bin/init-project.sh [--stack auto|node|python|java|go|rust|bash] <your-project>
 ```
 
-`--stack auto` (default) inspects existing manifests (`package.json`, `pyproject.toml`/`requirements.txt`, `build.gradle*`/`pom.xml`) to tune `INSTALL_JAVA`/`INSTALL_PYTHON`, pre-fill `AGENTS.md` commands, and generate a stack-appropriate `scripts/verify.sh` (or pass `--stack node` etc. on a brand-new project). Pass `--no-java` / `--no-python` to skip toolchains explicitly, `--no-wiki` to skip `docs/wiki/`, or `--no-commit` to review before committing. The script is non-destructive on existing repos and sets executable Git modes (`100755`) for `scripts/verify.sh` and `tests/acceptance/smoke.sh`.
+`--stack auto` (default) inspects existing manifests (`package.json`, `pyproject.toml`/`requirements.txt`, `build.gradle*`/`pom.xml`, `go.mod`, `Cargo.toml`) to tune `INSTALL_JAVA`, `INSTALL_PYTHON`, `INSTALL_GO`, and `INSTALL_RUST`, pre-fill `AGENTS.md` commands, and generate a stack-appropriate `scripts/verify.sh` (or pass `--stack node`, `--stack go`, `--stack rust`, etc. on a brand-new project). Pass `--no-java` / `--no-python` / `--go` / `--no-go` / `--rust` / `--no-rust` to toggle toolchains explicitly, `--no-wiki` to skip `docs/wiki/`, or `--no-commit` to review before committing. The script is non-destructive on existing repos and sets executable Git modes (`100755`) for `scripts/verify.sh` and `tests/acceptance/smoke.sh`.
 
 Manual checklist:
 
@@ -137,8 +137,10 @@ Manual checklist:
    - `docs/wiki/` (optional project knowledge base; overridable via `WIKI_DIR`)
 3. Copy [templates/devcontainer.json](templates/devcontainer.json) into `<your-project>/.devcontainer/devcontainer.json`.
 4. Optionally adjust build `args` in `<your-project>/.devcontainer/devcontainer.json`:
-   - `INSTALL_JAVA` (`"true"` / `"false"`)
-   - `INSTALL_PYTHON` (`"true"` / `"false"`)
+   - `INSTALL_JAVA` (`"true"` / `"false"`, default `"true"`)
+   - `INSTALL_PYTHON` (`"true"` / `"false"`, default `"true"`)
+   - `INSTALL_GO` (`"true"` / `"false"`, default `"false"`)
+   - `INSTALL_RUST` (`"true"` / `"false"`, default `"false"`)
    - `OBSIDIAN_WIKI_REPO` / `OBSIDIAN_WIKI_REF` (source Git URL and pinned commit SHA for external `obsidian-wiki` skills, defaulting to `https://github.com/Ar9av/obsidian-wiki.git`; base Node 22 image digest is pinned in `.devcontainer/Dockerfile`)
 5. Open `<your-project>` in VS Code and run **Dev Containers: Rebuild and Reopen in Container**.
 

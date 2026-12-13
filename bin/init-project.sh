@@ -2,15 +2,17 @@
 # Scaffold or onboard a sibling consumer repository for factory-engine.
 # Designed to run on the host (Git Bash on Windows, macOS, or Linux) without jq.
 #
-# Usage: init-project.sh [--stack <auto|node|python|java|bash>] [--no-java] [--no-python] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
+# Usage: init-project.sh [--stack <auto|node|python|java|go|rust|bash>] [--no-java] [--no-python] [--go|--no-go] [--rust|--no-rust] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
 
 set -euo pipefail
 
 ENGINE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 STACK="auto"
-EXPLICIT_NO_JAVA=false
-EXPLICIT_NO_PYTHON=false
+EXPLICIT_JAVA=""
+EXPLICIT_PYTHON=""
+EXPLICIT_GO=""
+EXPLICIT_RUST=""
 NO_WIKI=false
 NO_COMMIT=false
 INIT_BRANCH="main"
@@ -18,12 +20,16 @@ TARGET_DIR=""
 
 usage() {
   cat <<'EOF'
-Usage: init-project.sh [--stack <auto|node|python|java|bash>] [--no-java] [--no-python] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
+Usage: init-project.sh [--stack <auto|node|python|java|go|rust|bash>] [--no-java] [--no-python] [--go|--no-go] [--rust|--no-rust] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
 
 Options:
-  --stack <type>  Stack profile: auto (detect manifests), node, python, java, or bash (default: auto)
+  --stack <type>  Stack profile: auto (detect manifests), node, python, java, go, rust, or bash (default: auto)
   --no-java       Set INSTALL_JAVA="false" in .devcontainer/devcontainer.json
   --no-python     Set INSTALL_PYTHON="false" in .devcontainer/devcontainer.json
+  --go            Set INSTALL_GO="true" in .devcontainer/devcontainer.json
+  --no-go         Set INSTALL_GO="false" in .devcontainer/devcontainer.json
+  --rust          Set INSTALL_RUST="true" in .devcontainer/devcontainer.json
+  --no-rust       Set INSTALL_RUST="false" in .devcontainer/devcontainer.json
   --no-wiki       Skip scaffolding docs/wiki/
   --no-commit     Leave files untracked/unstaged without creating an initial commit
   --branch <name> Initial Git branch name when initializing a new repo (default: main)
@@ -35,7 +41,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --stack)
       if [[ -z "${2:-}" ]]; then
-        echo "Error: --stack requires a value (auto, node, python, java, or bash)." >&2
+        echo "Error: --stack requires a value (auto, node, python, java, go, rust, or bash)." >&2
         exit 1
       fi
       STACK="$2"
@@ -50,11 +56,27 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --no-java)
-      EXPLICIT_NO_JAVA=true
+      EXPLICIT_JAVA="false"
       shift
       ;;
     --no-python)
-      EXPLICIT_NO_PYTHON=true
+      EXPLICIT_PYTHON="false"
+      shift
+      ;;
+    --go)
+      EXPLICIT_GO="true"
+      shift
+      ;;
+    --no-go)
+      EXPLICIT_GO="false"
+      shift
+      ;;
+    --rust)
+      EXPLICIT_RUST="true"
+      shift
+      ;;
+    --no-rust)
+      EXPLICIT_RUST="false"
       shift
       ;;
     --no-wiki)
@@ -108,10 +130,10 @@ if [[ -z "$TARGET_DIR" ]]; then
 fi
 
 case "$STACK" in
-  auto|node|python|java|bash)
+  auto|node|python|java|go|rust|bash)
     ;;
   *)
-    echo "Error: Invalid --stack '${STACK}' (expected auto, node, python, java, or bash)." >&2
+    echo "Error: Invalid --stack '${STACK}' (expected auto, node, python, java, go, rust, or bash)." >&2
     exit 1
     ;;
 esac
@@ -214,12 +236,13 @@ copy_if_missing() {
   return 0
 }
 
-replace_json_arg_false() {
+replace_json_arg() {
   local file="$1"
   local key="$2"
+  local value="$3"
   local tmp
   tmp="$(mktemp "${file}.tmp.XXXXXX")"
-  sed -E "s/(\"${key}\":[[:space:]]*\")true(\")/\1false\2/" "$file" > "$tmp"
+  sed -E "s/(\"${key}\":[[:space:]]*\")(true|false)(\")/\1${value}\3/" "$file" > "$tmp"
   mv "$tmp" "$file"
 }
 
@@ -246,6 +269,8 @@ configure_agents_stack() {
 has_node_marker=false
 has_python_marker=false
 has_java_marker=false
+has_go_marker=false
+has_rust_marker=false
 [[ -f "${TARGET_ABS}/package.json" ]] && has_node_marker=true
 if [[ -f "${TARGET_ABS}/pyproject.toml" || -f "${TARGET_ABS}/requirements.txt" || -f "${TARGET_ABS}/setup.py" ]]; then
   has_python_marker=true
@@ -253,6 +278,8 @@ fi
 if [[ -f "${TARGET_ABS}/build.gradle" || -f "${TARGET_ABS}/build.gradle.kts" || -f "${TARGET_ABS}/gradlew" || -f "${TARGET_ABS}/pom.xml" ]]; then
   has_java_marker=true
 fi
+[[ -f "${TARGET_ABS}/go.mod" ]] && has_go_marker=true
+[[ -f "${TARGET_ABS}/Cargo.toml" ]] && has_rust_marker=true
 
 if [[ "$STACK" == "auto" ]]; then
   if [[ "$has_node_marker" == true ]]; then
@@ -261,6 +288,10 @@ if [[ "$STACK" == "auto" ]]; then
     RESOLVED_STACK="python"
   elif [[ "$has_java_marker" == true ]]; then
     RESOLVED_STACK="java"
+  elif [[ "$has_go_marker" == true ]]; then
+    RESOLVED_STACK="go"
+  elif [[ "$has_rust_marker" == true ]]; then
+    RESOLVED_STACK="rust"
   else
     RESOLVED_STACK="generic"
   fi
@@ -270,30 +301,39 @@ fi
 
 echo "Stack profile: ${RESOLVED_STACK}"
 
-DISABLE_JAVA="$EXPLICIT_NO_JAVA"
-DISABLE_PYTHON="$EXPLICIT_NO_PYTHON"
+install_java="$has_java_marker"
+install_python="$has_python_marker"
+install_go="$has_go_marker"
+install_rust="$has_rust_marker"
 case "$RESOLVED_STACK" in
-  node|bash)
-    [[ "$has_java_marker" == false ]] && DISABLE_JAVA=true
-    [[ "$has_python_marker" == false ]] && DISABLE_PYTHON=true
-    ;;
   python)
-    [[ "$has_java_marker" == false ]] && DISABLE_JAVA=true
+    install_python=true
     ;;
   java)
-    [[ "$has_python_marker" == false ]] && DISABLE_PYTHON=true
+    install_java=true
+    ;;
+  go)
+    install_go=true
+    ;;
+  rust)
+    install_rust=true
     ;;
   generic)
+    install_java=true
+    install_python=true
     ;;
 esac
 
+[[ -n "$EXPLICIT_JAVA" ]] && install_java="$EXPLICIT_JAVA"
+[[ -n "$EXPLICIT_PYTHON" ]] && install_python="$EXPLICIT_PYTHON"
+[[ -n "$EXPLICIT_GO" ]] && install_go="$EXPLICIT_GO"
+[[ -n "$EXPLICIT_RUST" ]] && install_rust="$EXPLICIT_RUST"
+
 if copy_if_missing "${ENGINE_ROOT}/templates/devcontainer.json" ".devcontainer/devcontainer.json"; then
-  if [[ "$DISABLE_JAVA" == true ]]; then
-    replace_json_arg_false "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_JAVA"
-  fi
-  if [[ "$DISABLE_PYTHON" == true ]]; then
-    replace_json_arg_false "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_PYTHON"
-  fi
+  replace_json_arg "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_JAVA" "$install_java"
+  replace_json_arg "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_PYTHON" "$install_python"
+  replace_json_arg "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_GO" "$install_go"
+  replace_json_arg "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_RUST" "$install_rust"
 fi
 
 if copy_if_missing "${ENGINE_ROOT}/templates/AGENTS.md" "AGENTS.md"; then
@@ -311,6 +351,16 @@ if copy_if_missing "${ENGINE_ROOT}/templates/AGENTS.md" "AGENTS.md"; then
     java)
       configure_agents_stack "${TARGET_ABS}/AGENTS.md" \
         './gradlew run # or: mvn exec:java' \
+        'for t in tests/acceptance/*.sh; do bash "$t"; done'
+      ;;
+    go)
+      configure_agents_stack "${TARGET_ABS}/AGENTS.md" \
+        'go run ./...' \
+        'for t in tests/acceptance/*.sh; do bash "$t"; done'
+      ;;
+    rust)
+      configure_agents_stack "${TARGET_ABS}/AGENTS.md" \
+        'cargo run --target-dir /tmp/cargo-target --quiet --' \
         'for t in tests/acceptance/*.sh; do bash "$t"; done'
       ;;
     bash)
@@ -390,6 +440,32 @@ elif [[ -f pom.xml ]]; then
 else
   echo "[verify] Java checks passed (configure build tool once added)"
 fi
+EOF
+      ;;
+    go)
+      cat <<'EOF' > "$VERIFY_DST"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f go.mod ]]; then
+  go vet ./...
+  go test ./...
+else
+  while IFS= read -r -d '' f; do
+    gofmt -e "$f" >/dev/null
+  done < <(find . -path './.worktrees' -prune -o -type f -name '*.go' -print0 2>/dev/null || true)
+fi
+echo "[verify] Go checks passed"
+EOF
+      ;;
+    rust)
+      cat <<'EOF' > "$VERIFY_DST"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f Cargo.toml ]]; then
+  cargo check --all-targets
+  cargo test
+fi
+echo "[verify] Rust checks passed"
 EOF
       ;;
     bash)

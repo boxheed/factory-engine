@@ -26,7 +26,7 @@ This guide walks you from zero to your first shipped Work Order in a sibling pro
 
 From the parent directory holding `factory-engine` (in Git Bash on Windows, or your host shell):
 
-- **Brand-new project with a stack preset** (`node`, `python`, `java`, or `bash`):
+- **Brand-new project with a stack preset** (`node`, `python`, `java`, `go`, `rust`, or `bash`):
   ```bash
   ./factory-engine/bin/init-project.sh --stack node my-app
   ```
@@ -34,13 +34,13 @@ From the parent directory holding `factory-engine` (in Git Bash on Windows, or y
   ```bash
   ./factory-engine/bin/init-project.sh existing-app
   ```
-  `--stack auto` detects manifests (`package.json`, `pyproject.toml`/`requirements.txt`/`setup.py`, `build.gradle*`/`gradlew`/`pom.xml`), tunes `INSTALL_JAVA` / `INSTALL_PYTHON` in `.devcontainer/devcontainer.json`, pre-fills `AGENTS.md` run/acceptance commands, and generates a starter `scripts/verify.sh` that exits `0` cleanly even before `src/` has files.
+  `--stack auto` detects manifests (`package.json`, `pyproject.toml`/`requirements.txt`/`setup.py`, `build.gradle*`/`gradlew`/`pom.xml`, `go.mod`, `Cargo.toml`), tunes `INSTALL_JAVA` / `INSTALL_PYTHON` / `INSTALL_GO` / `INSTALL_RUST` in `.devcontainer/devcontainer.json`, pre-fills `AGENTS.md` run/acceptance commands, and generates a starter `scripts/verify.sh` that exits `0` cleanly even before `src/` has files.
 - **Minimal blank project to configure interactively later:**
   ```bash
   ./factory-engine/bin/init-project.sh --no-java --no-python my-app
   ```
 
-Useful flags: `--no-wiki` skips `docs/wiki/`, `--no-commit` leaves changes unstaged for inspection, and `--branch <name>` sets the initial branch (default `main`).
+Useful flags: `--go` / `--no-go` and `--rust` / `--no-rust` toggle Go and Rust explicitly (useful for polyglot repos), `--no-wiki` skips `docs/wiki/`, `--no-commit` leaves changes unstaged for inspection, and `--branch <name>` sets the initial branch (default `main`).
 
 What `init-project.sh` sets up non-destructively:
 - `.devcontainer/devcontainer.json` (mounts `/repo:ro`, `/opt/factory:ro`, `<project>-outbox`, and shared `factory-agy-cli` / `factory-agy-config` auth volumes)

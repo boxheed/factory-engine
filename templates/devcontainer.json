@@ -6,7 +6,9 @@
     "target": "runtime",
     "args": {
       "INSTALL_JAVA": "true",
-      "INSTALL_PYTHON": "true"
+      "INSTALL_PYTHON": "true",
+      "INSTALL_GO": "false",
+      "INSTALL_RUST": "false"
     }
   },
   "workspaceMount": "source=${localWorkspaceFolderBasename}-workspace,target=/workspace,type=volume",
