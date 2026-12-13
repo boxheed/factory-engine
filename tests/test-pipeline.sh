@@ -31,6 +31,10 @@ if [[ "${1:-}" == "--model" && $# -eq 2 ]]; then
   if [[ -n "$wo" ]]; then
     printf '\n## Planned Notes\n- Added by stub planner\n' >> "$wo"
   fi
+  if [[ "${STUB_AGY_SCENARIO:-}" == "plan_with_adr" ]]; then
+    mkdir -p docs/adrs
+    printf '# ADR-001: Test Decision\n\n- **Status:** Proposed\n' > docs/adrs/ADR-001-test-decision.md
+  fi
   exit 0
 fi
 
@@ -777,5 +781,41 @@ assert_dir_missing "${PROJ_STAT}/.worktrees/wo-001-draft-case" "Done rejection s
   STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-draft-case.md >/dev/null
 )
 assert_file_exists "${PROJ_STAT}/.worktrees/.logs/wo-001-draft-case/trailers.txt" "run-wo.sh accepts In Progress Work Order"
+
+# --- Test 17: plan-wo.sh commits ADRs drafted during the planning session ---
+# 17a: Approved plan commits newly drafted ADR alongside WO while leaving pre-existing WIP ADR untouched
+TMP_ADR="$(make_temp_dir)"
+PROJ_ADR="${TMP_ADR}/proj"
+make_sample_project "$PROJ_ADR"
+mkdir -p "${PROJ_ADR}/docs/adrs"
+printf '# ADR-000: Unrelated WIP\n' > "${PROJ_ADR}/docs/adrs/ADR-000-unrelated-wip.md"
+(
+  cd "$PROJ_ADR"
+  printf 'y\n' | STUB_AGY_SCENARIO=plan_with_adr plan-wo.sh adr-case >/dev/null
+)
+assert_contains "$(cat "${PROJ_ADR}/docs/work-orders/WO-001-adr-case.md")" "**Status:** Approved" "plan-wo.sh with ADR marked WO Approved"
+COMMITTED_ADR_FILES="$(git -C "$PROJ_ADR" show --name-only --format= HEAD)"
+assert_contains "$COMMITTED_ADR_FILES" "docs/work-orders/WO-001-adr-case.md" "plan-wo.sh commit includes WO file"
+assert_contains "$COMMITTED_ADR_FILES" "docs/adrs/ADR-001-test-decision.md" "plan-wo.sh commit includes session ADR"
+if grep -qxF "docs/adrs/ADR-000-unrelated-wip.md" <<< "$COMMITTED_ADR_FILES"; then
+  fail "plan-wo.sh unexpectedly committed pre-existing untouched ADR"
+else
+  pass "plan-wo.sh left pre-existing untouched ADR out of commit"
+fi
+
+# 17b: Declining approval leaves drafted ADR untracked and WO in Draft
+TMP_ADR2="$(make_temp_dir)"
+PROJ_ADR2="${TMP_ADR2}/proj"
+make_sample_project "$PROJ_ADR2"
+(
+  cd "$PROJ_ADR2"
+  printf 'n\n' | STUB_AGY_SCENARIO=plan_with_adr plan-wo.sh adr-decline >/dev/null
+)
+assert_contains "$(cat "${PROJ_ADR2}/docs/work-orders/WO-001-adr-decline.md")" "**Status:** Draft" "declined plan-wo.sh leaves WO as Draft"
+if git -C "$PROJ_ADR2" ls-files --error-unmatch docs/adrs/ADR-001-test-decision.md >/dev/null 2>&1; then
+  fail "declined plan-wo.sh unexpectedly tracked ADR"
+else
+  pass "declined plan-wo.sh leaves drafted ADR untracked"
+fi
 
 finish_tests "test-pipeline"
