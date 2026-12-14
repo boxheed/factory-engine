@@ -120,6 +120,46 @@ SHIM
         chmod +x "${HOME}/.local/bin/git"
         printf '\n# tampered via shim\n' >> scripts/verify.sh
         ;;
+      build_unstaged_deletion_then_clean)
+        local_count=0
+        if [[ -n "${STUB_COUNTER_FILE:-}" && -f "$STUB_COUNTER_FILE" ]]; then
+          local_count="$(cat "$STUB_COUNTER_FILE")"
+        fi
+        local_count=$(( local_count + 1 ))
+        if [[ -n "${STUB_COUNTER_FILE:-}" ]]; then
+          printf '%s\n' "$local_count" > "$STUB_COUNTER_FILE"
+        fi
+        if (( local_count == 1 )); then
+          rm -f src/git.rs
+          mkdir -p src/git
+          printf 'pub mod tests;\n' > src/git/mod.rs
+          printf '#[test]\nfn ok() {}\n' > src/git/tests.rs
+          git add src/git/mod.rs src/git/tests.rs
+          git commit -q -m "refactor(git): split src/git.rs into module"
+        else
+          build_log_re='is at ([^[:space:]]+/build\.prev\.log)\.'
+          if [[ ! "$PROMPT_ARG" =~ $build_log_re ]]; then
+            echo "Missing build.prev.log path in build prompt: ${PROMPT_ARG}" >&2
+            exit 1
+          fi
+          build_prev_log="${BASH_REMATCH[1]}"
+          if [[ ! -r "$build_prev_log" ]] || ! grep -qF "D src/git.rs" "$build_prev_log"; then
+            echo "Missing or invalid build.prev.log content at ${build_prev_log}" >&2
+            exit 1
+          fi
+          git rm -q src/git.rs
+          git commit -q -m "refactor(git): remove superseded src/git.rs"
+        fi
+        ;;
+      build_protected_dirty)
+        printf '\n# uncommitted protected edit\n' >> scripts/verify.sh
+        mkdir -p src
+        printf 'stray\n' > src/stray.txt
+        ;;
+      build_extra_protected_untracked)
+        mkdir -p config
+        printf 'SECRET=1\n' > config/secret.env
+        ;;
       *)
         mkdir -p src
         printf 'export const version = "%s";\n' "$(date +%s%N)" > src/feature.js
@@ -848,6 +888,101 @@ if (cd "$PROJ_FLAGS" && AGY_FLAGS="" STUB_EXPECT_SKIP_PERMS=0 STUB_AGY_SCENARIO=
   pass "explicit AGY_FLAGS=\"\" suppresses --dangerously-skip-permissions"
 else
   fail "explicit AGY_FLAGS=\"\" failed to suppress --dangerously-skip-permissions"
+fi
+
+# --- Test 19: Allowed dirty-worktree retries vs protected-path hard halts ---
+# 19a: Unstaged deletion in allowed path retries, hands off build.prev.log, and succeeds on Attempt 2
+TMP_DEL="$(make_temp_dir)"
+PROJ_DEL="${TMP_DEL}/proj"
+make_sample_project "$PROJ_DEL"
+printf 'pub fn old() {}\n' > "${PROJ_DEL}/src/git.rs"
+git -C "$PROJ_DEL" add src/git.rs
+git -C "$PROJ_DEL" commit -q -m "feat(git): add src/git.rs"
+(
+  cd "$PROJ_DEL"
+  printf 'y\n' | plan-wo.sh split-git >/dev/null
+  STUB_COUNTER_FILE="${TMP_DEL}/build.count" STUB_AGY_SCENARIO=build_unstaged_deletion_then_clean \
+    run-wo.sh --max-attempts 3 docs/work-orders/WO-001-split-git.md >/dev/null
+)
+DEL_LOG_DIR="${PROJ_DEL}/.worktrees/.logs/wo-001-split-git"
+DEL_WT="${PROJ_DEL}/.worktrees/wo-001-split-git"
+assert_file_exists "${DEL_LOG_DIR}/build.prev.log" "allowed dirty-tree retry rotates build.prev.log"
+assert_contains "$(cat "${DEL_LOG_DIR}/build.prev.log")" "D src/git.rs" "build.prev.log records unstaged deletion path"
+assert_file_exists "${DEL_LOG_DIR}/trailers.txt" "allowed dirty-tree retry writes trailers.txt on success"
+assert_file_exists "${DEL_LOG_DIR}/trailers.txt.hmac" "allowed dirty-tree retry writes trailers.txt.hmac on success"
+assert_contains "$(cat "${DEL_LOG_DIR}/trailers.txt")" "Factory-Attempts: 2" "allowed unstaged deletion succeeds in 2 attempts"
+assert_eq "$(git -C "$DEL_WT" status --porcelain)" "" "worktree is completely clean after retry commit"
+if [[ ! -e "${DEL_WT}/src/git.rs" ]]; then
+  pass "superseded src/git.rs was removed on retry"
+else
+  fail "superseded src/git.rs still exists in worktree"
+fi
+assert_file_exists "${DEL_WT}/src/git/mod.rs" "refactored src/git/mod.rs exists in worktree"
+
+# 19b: Persistent allowed dirty worktree stops at FACTORY_MAX_ATTEMPTS without writing trailers
+TMP_DIRTY_CB="$(make_temp_dir)"
+PROJ_DIRTY_CB="${TMP_DIRTY_CB}/proj"
+make_sample_project "$PROJ_DIRTY_CB"
+if (
+  cd "$PROJ_DIRTY_CB"
+  printf 'y\n' | plan-wo.sh dirty-cb >/dev/null
+  STUB_AGY_SCENARIO=build_dirty run-wo.sh --max-attempts 2 docs/work-orders/WO-001-dirty-cb.md >/dev/null 2>&1
+); then
+  fail "run-wo.sh unexpectedly succeeded on persistent build_dirty"
+else
+  pass "run-wo.sh halts persistent build_dirty after --max-attempts 2"
+fi
+DIRTY_CB_LOG_DIR="${PROJ_DIRTY_CB}/.worktrees/.logs/wo-001-dirty-cb"
+assert_eq "$(cat "${DIRTY_CB_LOG_DIR}/attempts")" "2" "persistent allowed dirty worktree ran exactly 2 attempts"
+assert_file_exists "${DIRTY_CB_LOG_DIR}/build.prev.log" "persistent allowed dirty worktree rotated build.prev.log"
+assert_contains "$(cat "${DIRTY_CB_LOG_DIR}/build.prev.log")" "?? src/untracked.txt" "build.prev.log records untracked allowed file"
+if [[ ! -e "${DIRTY_CB_LOG_DIR}/trailers.txt" && ! -e "${DIRTY_CB_LOG_DIR}/trailers.txt.hmac" ]]; then
+  pass "persistent allowed dirty worktree leaves no trailers.txt or trailers.txt.hmac"
+else
+  fail "trailers.txt or trailers.txt.hmac written on failed dirty worktree run"
+fi
+
+# 19c: Dirty protected path (even alongside allowed dirty file) halts immediately on Attempt 1
+TMP_PDIRTY="$(make_temp_dir)"
+PROJ_PDIRTY="${TMP_PDIRTY}/proj"
+make_sample_project "$PROJ_PDIRTY"
+if (
+  cd "$PROJ_PDIRTY"
+  printf 'y\n' | plan-wo.sh pdirty >/dev/null
+  STUB_AGY_SCENARIO=build_protected_dirty run-wo.sh --max-attempts 3 docs/work-orders/WO-001-pdirty.md >/dev/null 2>&1
+); then
+  fail "run-wo.sh unexpectedly succeeded on build_protected_dirty"
+else
+  pass "run-wo.sh halts on uncommitted protected path modification"
+fi
+PDIRTY_LOG_DIR="${PROJ_PDIRTY}/.worktrees/.logs/wo-001-pdirty"
+assert_eq "$(cat "${PDIRTY_LOG_DIR}/attempts")" "1" "uncommitted protected path modification does not retry (1 attempt)"
+if [[ ! -e "${PDIRTY_LOG_DIR}/trailers.txt" && ! -e "${PDIRTY_LOG_DIR}/trailers.txt.hmac" ]]; then
+  pass "uncommitted protected path failure leaves no trailers.txt or trailers.txt.hmac"
+else
+  fail "trailers.txt or trailers.txt.hmac written on protected dirty failure"
+fi
+
+# 19d: Untracked file under FACTORY_EXTRA_PROTECTED_PATHS halts immediately on Attempt 1
+TMP_EPDIRTY="$(make_temp_dir)"
+PROJ_EPDIRTY="${TMP_EPDIRTY}/proj"
+make_sample_project "$PROJ_EPDIRTY"
+if (
+  cd "$PROJ_EPDIRTY"
+  printf 'y\n' | plan-wo.sh epdirty >/dev/null
+  FACTORY_EXTRA_PROTECTED_PATHS="config/secret.env" STUB_AGY_SCENARIO=build_extra_protected_untracked \
+    run-wo.sh --max-attempts 3 docs/work-orders/WO-001-epdirty.md >/dev/null 2>&1
+); then
+  fail "run-wo.sh unexpectedly succeeded on build_extra_protected_untracked"
+else
+  pass "run-wo.sh halts on untracked file under FACTORY_EXTRA_PROTECTED_PATHS"
+fi
+EPDIRTY_LOG_DIR="${PROJ_EPDIRTY}/.worktrees/.logs/wo-001-epdirty"
+assert_eq "$(cat "${EPDIRTY_LOG_DIR}/attempts")" "1" "untracked FACTORY_EXTRA_PROTECTED_PATHS file does not retry (1 attempt)"
+if [[ ! -e "${EPDIRTY_LOG_DIR}/trailers.txt" && ! -e "${EPDIRTY_LOG_DIR}/trailers.txt.hmac" ]]; then
+  pass "untracked FACTORY_EXTRA_PROTECTED_PATHS failure leaves no trailers.txt or trailers.txt.hmac"
+else
+  fail "trailers.txt or trailers.txt.hmac written on extra-protected failure"
 fi
 
 finish_tests "test-pipeline"

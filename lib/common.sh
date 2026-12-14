@@ -673,10 +673,10 @@ factory_assert_scope() {
   local committed dirty
   if (( ${#pathspecs[@]} > 0 )); then
     committed="$(factory_guard_git diff --name-only "${base_sha}..HEAD" -- "${pathspecs[@]}")"
-    dirty="$(factory_guard_git status --porcelain -- "${pathspecs[@]}")"
+    dirty="$(factory_guard_git status --porcelain -uall -- "${pathspecs[@]}")"
   else
     committed="$(factory_guard_git diff --name-only "${base_sha}..HEAD")"
-    dirty="$(factory_guard_git status --porcelain)"
+    dirty="$(factory_guard_git status --porcelain -uall)"
   fi
 
   if [[ -n "$committed" || -n "$dirty" ]]; then

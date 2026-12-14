@@ -163,7 +163,10 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     PROTECTED_LIST="${PROTECTED_LIST%, }"
     BUILD_PROMPT="Consult ${WIKI_DIR}/index.md for relevant project context first, then follow ${FACTORY_HOME}/skills/factory-build/SKILL.md for ${WO_FILE}. Do not modify protected paths (${PROTECTED_LIST}). Do not ask follow-up questions."
     if (( ATTEMPTS > 1 )); then
-      rm -f "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log"
+      rm -f "${LOG_DIR}/build.prev.log" "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log"
+      if [[ -f "${LOG_DIR}/build.log" ]]; then
+        mv "${LOG_DIR}/build.log" "${LOG_DIR}/build.prev.log"
+      fi
       if [[ -f "${LOG_DIR}/verify.log" ]]; then
         mv "${LOG_DIR}/verify.log" "${LOG_DIR}/verify.prev.log"
       fi
@@ -174,12 +177,16 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
         mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
       fi
 
+      BUILD_PREV_READ_PATH="${LOG_DIR}/build.prev.log"
       VERIFY_PREV_READ_PATH="${LOG_DIR}/verify.prev.log"
       QA_PREV_READ_PATH="${LOG_DIR}/qa.prev.log"
       REVIEW_PREV_READ_PATH="${LOG_DIR}/review.prev.log"
       if factory_uid_isolation_enabled; then
-        STAGE_BUILD_RETRY_DIR="$(factory_stage_prepare_ro_dir build factory-retry-build "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log")"
+        STAGE_BUILD_RETRY_DIR="$(factory_stage_prepare_ro_dir build factory-retry-build "${LOG_DIR}/build.prev.log" "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log")"
         if [[ -n "$STAGE_BUILD_RETRY_DIR" ]]; then
+          if [[ -f "${STAGE_BUILD_RETRY_DIR}/build.prev.log" ]]; then
+            BUILD_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/build.prev.log"
+          fi
           if [[ -f "${STAGE_BUILD_RETRY_DIR}/verify.prev.log" ]]; then
             VERIFY_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
           fi
@@ -202,6 +209,9 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       if [[ -z "$EXTRA_CONTEXT" && -f "${LOG_DIR}/verify.prev.log" ]]; then
         EXTRA_CONTEXT=" Previous verify.sh sensor output is at ${VERIFY_PREV_READ_PATH}."
       fi
+      if [[ -z "$EXTRA_CONTEXT" && -f "${LOG_DIR}/build.prev.log" ]]; then
+        EXTRA_CONTEXT=" Previous /factory-build output (including leftover uncommitted/untracked files) is at ${BUILD_PREV_READ_PATH}."
+      fi
       if [[ -n "$EXTRA_CONTEXT" ]]; then
         BUILD_PROMPT="${BUILD_PROMPT}${EXTRA_CONTEXT} Read the previous failure logs and resolve all reported defects."
       fi
@@ -213,10 +223,22 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     factory_assert_stage_integrity . "$PRE_BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-build"
     factory_assert_scope "$PRE_BUILD_SHA" "/factory-build" deny "${FACTORY_PROTECTED_PATHS[@]}"
 
-    BUILD_DIRTY="$(factory_guard_git status --porcelain)"
+    BUILD_DIRTY="$(factory_guard_git status --porcelain -uall)"
     if [[ -n "$BUILD_DIRTY" ]]; then
-      echo "ERROR: /factory-build left uncommitted or untracked files in the worktree:" >&2
-      echo "$BUILD_DIRTY" >&2
+      BUILD_PROTECTED_DIRTY="$(factory_guard_git status --porcelain -uall -- "${FACTORY_PROTECTED_PATHS[@]}")"
+      if [[ -n "$BUILD_PROTECTED_DIRTY" ]]; then
+        echo "BOUNDARY VIOLATION: /factory-build left uncommitted or untracked files under protected paths:" >&2
+        echo "$BUILD_PROTECTED_DIRTY" >&2
+        exit 1
+      fi
+      BUILD_STATUS_SHORT="$(factory_guard_git status --short -uall)"
+      {
+        echo ""
+        echo "=== BUILD FAILED (RETRYABLE): /factory-build left uncommitted or untracked files in allowed paths ==="
+        echo "$BUILD_STATUS_SHORT"
+        echo "Fix: stage/commit all intended changes (use 'git rm' / 'git mv' or 'git add -A -- <allowed-paths>' for deletions/refactors) or remove stray files so 'git status --short' is completely empty."
+      } | tee -a "${LOG_DIR}/build.log" >&2
+      : > "$RETRY_SENTINEL"
       exit 1
     fi
 

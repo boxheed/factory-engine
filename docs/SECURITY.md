@@ -44,7 +44,7 @@ Before launching an agent stage, `factory_stage_prepare_handoff` ([lib/common.sh
 
 Because non-interactive stages (`build`, `qa`, `review`, `wiki`) run headless (`agy -p`) inside an ephemeral `STAGE_HOME` with no TTY or interactive `settings.json`, `AGY_FLAGS` defaults to `--dangerously-skip-permissions`. Tool containment is enforced at the kernel/Git boundary (per-UID filesystem ACLs, `NoNewPrivs`, read-only `/repo` and `/opt/factory`, `githooks/pre-commit`, and post-stage integrity guards) rather than client-side prompts; interactive stages (`plan-wo.sh`, `--onboard`) do not pass `AGY_FLAGS`.
 
-Result: stages cannot read `/home/vscode` directly and **cannot persist rules, hooks, or prompt injections** across stages. Instead of exposing `.worktrees/.logs/`, `run-wo.sh` copies only the specific read-only logs needed by each stage into temporary `0750` directories readable by the active stage UID (`verify.prev.log`, `qa.prev.log`, and `review.prev.log` on retries for `build`; `review.prev.log` on retries for `qa`; and `verify.log` and `qa.log` for `review`).
+Result: stages cannot read `/home/vscode` directly and **cannot persist rules, hooks, or prompt injections** across stages. Instead of exposing `.worktrees/.logs/`, `run-wo.sh` copies only the specific read-only logs needed by each stage into temporary `0750` directories readable by the active stage UID (`build.prev.log`, `verify.prev.log`, `qa.prev.log`, and `review.prev.log` on retries for `build`; `review.prev.log` on retries for `qa`; and `verify.log` and `qa.log` for `review`).
 
 ### Isolated Per-Work-Order Clones & Kernel Permissions
 
