@@ -163,7 +163,7 @@ Manual checklist:
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `PLAN_MODEL` / `BUILD_MODEL` / `QA_MODEL` / `REVIEW_MODEL` / `WIKI_MODEL` | See `lib/common.sh` | Override model IDs validated against `agy models`. |
-| `AGY_BIN` / `AGY_FLAGS` | `agy` / `""` | Swap coding harness binary or pass extra CLI flags. |
+| `AGY_BIN` / `AGY_FLAGS` | `agy` / `--dangerously-skip-permissions` | Swap coding harness binary or override extra CLI flags passed to headless stages (`-p`); set `AGY_FLAGS=""` to disable, or include `--dangerously-skip-permissions` when adding custom flags. Interactive stages (`plan-wo.sh`, `--onboard`) ignore `AGY_FLAGS`. |
 | `FACTORY_ISOLATE_UID` | `auto` | Per-stage UID isolation (`auto`, `1`/`true`/`yes`, or `0`/`false`/`no`). `auto` activates whenever `run-stage` is runnable via one-way `sudo`. |
 | `FACTORY_AUTH_COPY_PATHS` | `.gemini/antigravity-cli:.gemini/oauth_creds.json:.gemini/google_accounts.json:.config/antigravity` | Colon-separated `$HOME`-relative auth files/dirs copied into each stage's ephemeral `HOME` (customization dirs and keys skipped). |
 | `FACTORY_STAGE_TIMEOUT` | `60m` | Wall-clock limit per non-interactive agent stage (build, QA, review, wiki). Uses GNU `timeout` syntax; `0` or empty disables. |

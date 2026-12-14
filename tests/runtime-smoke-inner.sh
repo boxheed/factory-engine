@@ -134,6 +134,18 @@ assert_eacces() {
   fi
 }
 
+HAS_SKIP_PERMS=0
+for arg in "$@"; do
+  if [[ "$arg" == "--dangerously-skip-permissions" ]]; then
+    HAS_SKIP_PERMS=1
+    break
+  fi
+done
+if [[ "$HAS_SKIP_PERMS" != "1" ]]; then
+  echo "ERROR: headless stage '${FACTORY_ROLE:-}' missing --dangerously-skip-permissions in args: $*" >&2
+  exit 1
+fi
+
 PROMPT_ARG=""
 prev_arg=""
 for arg in "$@"; do

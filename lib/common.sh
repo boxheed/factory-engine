@@ -12,8 +12,11 @@ VERIFY_CMD="${VERIFY_CMD:-./scripts/verify.sh}"
 FACTORY_OUTBOX_DIR="${FACTORY_OUTBOX_DIR:-/outbox}"
 
 # Portability boundary: override AGY_BIN to swap or stub the coding harness.
+# Headless stages (-p) run inside Ring-0 container/UID isolation without an
+# interactive TTY, so auto-approve tool permissions by default (set AGY_FLAGS=""
+# to disable or override for a custom AGY_BIN).
 AGY_BIN="${AGY_BIN:-agy}"
-AGY_FLAGS="${AGY_FLAGS:-}"
+AGY_FLAGS="${AGY_FLAGS---dangerously-skip-permissions}"
 
 # Per-stage UID isolation (Option A1): auto | 1 | 0
 FACTORY_ISOLATE_UID="${FACTORY_ISOLATE_UID:-auto}"

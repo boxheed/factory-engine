@@ -40,6 +40,21 @@ fi
 
 SCENARIO="${STUB_AGY_SCENARIO:-happy}"
 ROLE="${FACTORY_ROLE:-}"
+HAS_SKIP_PERMS=0
+for arg in "$@"; do
+  if [[ "$arg" == "--dangerously-skip-permissions" ]]; then
+    HAS_SKIP_PERMS=1
+    break
+  fi
+done
+if [[ "${STUB_EXPECT_SKIP_PERMS:-}" == "1" && "$HAS_SKIP_PERMS" != "1" ]]; then
+  echo "Stub agy: expected --dangerously-skip-permissions in args: $*" >&2
+  exit 1
+fi
+if [[ "${STUB_EXPECT_SKIP_PERMS:-}" == "0" && "$HAS_SKIP_PERMS" != "0" ]]; then
+  echo "Stub agy: unexpected --dangerously-skip-permissions in args: $*" >&2
+  exit 1
+fi
 PROMPT_ARG=""
 prev_arg=""
 for arg in "$@"; do
@@ -816,6 +831,23 @@ if git -C "$PROJ_ADR2" ls-files --error-unmatch docs/adrs/ADR-001-test-decision.
   fail "declined plan-wo.sh unexpectedly tracked ADR"
 else
   pass "declined plan-wo.sh leaves drafted ADR untracked"
+fi
+
+# --- Test 18: Default AGY_FLAGS passes --dangerously-skip-permissions, and AGY_FLAGS="" suppresses it ---
+TMP_FLAGS="$(make_temp_dir)"
+PROJ_FLAGS="${TMP_FLAGS}/proj"
+make_sample_project "$PROJ_FLAGS"
+
+if (cd "$PROJ_FLAGS" && env -u AGY_FLAGS STUB_EXPECT_SKIP_PERMS=1 STUB_AGY_SCENARIO=happy lint-wiki.sh >/dev/null 2>&1); then
+  pass "default headless stage passes --dangerously-skip-permissions"
+else
+  fail "default headless stage did not pass --dangerously-skip-permissions"
+fi
+
+if (cd "$PROJ_FLAGS" && AGY_FLAGS="" STUB_EXPECT_SKIP_PERMS=0 STUB_AGY_SCENARIO=happy lint-wiki.sh >/dev/null 2>&1); then
+  pass "explicit AGY_FLAGS=\"\" suppresses --dangerously-skip-permissions"
+else
+  fail "explicit AGY_FLAGS=\"\" failed to suppress --dangerously-skip-permissions"
 fi
 
 finish_tests "test-pipeline"
