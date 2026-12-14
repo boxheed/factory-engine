@@ -1,5 +1,5 @@
 # Base image pinned by multi-arch manifest digest (kept fresh by .github/dependabot.yml)
-FROM node:25-trixie-slim@sha256:aabbe39553d15ede8a97cc60c9e1a97034ff772afcf696ea42b94e7f5f2ec71b AS runtime
+FROM node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS runtime
 
 USER root
 
