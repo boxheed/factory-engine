@@ -28,6 +28,7 @@ dev/
 │   │   ├── sync-from-host.sh    # Fast-forwards current (or named) branch from read-only host
 │   │   ├── plan-wo.sh           # Interactive Work Order creation & approval
 │   │   ├── run-wo.sh            # Role-isolated Build -> Verify -> QA -> Review pipeline
+│   │   ├── clean-wo.sh          # Safely clean stalled/abandoned worktrees, logs & branches
 │   │   ├── ship-wo.sh           # Human-gated merge, wiki compile, log archive & /outbox bundle
 │   │   ├── lint-wiki.sh         # Read-only or --fix obsidian-wiki health pass
 │   │   └── check-updates.sh     # Checks agy CLI, obsidian-wiki SHA & base image freshness
@@ -77,7 +78,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
    ```bash
    run-wo.sh docs/work-orders/WO-001-csv-export.md
    ```
-   By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. Override per run with `--max-attempts N` (e.g. `run-wo.sh --max-attempts 1 ...`).
+   By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. Override per run with `--max-attempts N` (e.g. `run-wo.sh --max-attempts 1 ...`), or pass `--fresh` to wipe any stale worktree and logs for that Work Order and restart cleanly from Attempt 1.
 4. **Ship locally and pull onto your host:**
    ```bash
    ship-wo.sh docs/work-orders/WO-001-csv-export.md
@@ -94,6 +95,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
 5. **Sync new host commits into `/workspace` & run upkeep:**
    ```bash
    sync-from-host.sh            # fast-forwards current branch (e.g. main or develop) from host
+   clean-wo.sh --list           # list active/stalled Work Order clones, logs & branches
    lint-wiki.sh                 # or lint-wiki.sh --fix
    check-updates.sh             # check agy, obsidian-wiki & base image freshness
    ```

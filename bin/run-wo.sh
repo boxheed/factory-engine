@@ -6,9 +6,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 MAX_ATTEMPTS="${FACTORY_MAX_ATTEMPTS:-3}"
+FRESH=false
 WO_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --fresh)
+      FRESH=true
+      shift
+      ;;
     --max-attempts)
       if [[ -z "${2:-}" ]]; then
         echo "Error: --max-attempts requires a positive integer." >&2
@@ -22,7 +27,9 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: run-wo.sh [--max-attempts N] <path-to-work-order>"
+      echo "Usage: run-wo.sh [--fresh] [--max-attempts N] <path-to-work-order>"
+      echo "  --fresh           Clear existing worktree and logs for this Work Order before running"
+      echo "  --max-attempts N  Maximum retryable attempts (default: ${FACTORY_MAX_ATTEMPTS:-3})"
       echo "Example: run-wo.sh docs/work-orders/WO-001-csv-export.md"
       exit 0
       ;;
@@ -42,7 +49,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$WO_ARG" ]]; then
-  echo "Usage: run-wo.sh [--max-attempts N] <path-to-work-order>"
+  echo "Usage: run-wo.sh [--fresh] [--max-attempts N] <path-to-work-order>"
   echo "Example: run-wo.sh docs/work-orders/WO-001-csv-export.md"
   exit 1
 fi
@@ -87,6 +94,11 @@ TRAILERS_SIG_FILE="${TRAILERS_FILE}.hmac"
 RETRY_SENTINEL="${LOG_DIR}/.retryable"
 
 factory_validate_models "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"
+
+if [[ "$FRESH" == true ]]; then
+  echo "=== [Fresh] Clearing existing worktree and logs for ${WO_SLUG} ==="
+  factory_clean_worktree "$REPO_ROOT" "$WO_SLUG"
+fi
 
 echo "=== [Setup] Ensuring hooks and isolated clone: ${WORKTREE_DIR} (${BRANCH_NAME}) ==="
 factory_enforce_hooks_path

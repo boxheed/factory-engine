@@ -296,6 +296,110 @@ factory_cleanup_stage_dir() {
   done
 }
 
+factory_validate_wo_slug() {
+  local slug="${1:-}"
+  if [[ -z "$slug" || "$slug" == "." || "$slug" == ".." || "$slug" == ".logs" \
+    || "$slug" == *".."* || "$slug" == *"/"* || "$slug" == *"\\"* \
+    || ! "$slug" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+    echo "Error: Invalid Work Order slug '${slug}'." >&2
+    return 1
+  fi
+  return 0
+}
+
+factory_worktree_lock_held() {
+  local repo_root="$1"
+  local wo_slug="$2"
+  factory_validate_wo_slug "$wo_slug" || return 1
+
+  local log_dir="${repo_root}/.worktrees/.logs/${wo_slug}"
+  local lock_file="${log_dir}/.lock"
+  if [[ -d "$log_dir" && ! -L "$log_dir" && -f "$lock_file" && ! -L "$lock_file" ]] \
+    && command -v flock >/dev/null 2>&1; then
+    local lock_fd=""
+    if [[ -r "$lock_file" ]]; then
+      exec {lock_fd}<"$lock_file"
+    else
+      exec {lock_fd}<>"$lock_file"
+    fi
+    if ! flock -n "$lock_fd"; then
+      exec {lock_fd}>&-
+      return 0
+    fi
+    exec {lock_fd}>&-
+  fi
+  return 1
+}
+
+_factory_restore_owner_perms() {
+  local target_dir="$1"
+  local owner="$2"
+  find "$target_dir" ! -type l -user "$owner" -type d ! -perm -u=rwx -exec chmod a-t,u+rwx {} \; 2>/dev/null || true
+  find "$target_dir" ! -type l -user "$owner" -type d -exec chmod a-t,u+rwx {} + 2>/dev/null || true
+  find "$target_dir" ! -type l -user "$owner" -type f -exec chmod u+rw {} + 2>/dev/null || true
+}
+
+factory_clean_worktree() {
+  local repo_root="${1:-}"
+  local wo_slug="${2:-}"
+  if [[ -z "$repo_root" || ! -d "$repo_root" ]]; then
+    echo "Error: Invalid repository root '${repo_root}'." >&2
+    return 1
+  fi
+  factory_validate_wo_slug "$wo_slug" || return 1
+
+  local worktree_dir="${repo_root}/.worktrees/${wo_slug}"
+  local log_dir="${repo_root}/.worktrees/.logs/${wo_slug}"
+  local lock_file="${log_dir}/.lock"
+  local lock_fd=""
+
+  if [[ -d "$log_dir" && ! -L "$log_dir" ]] && command -v flock >/dev/null 2>&1; then
+    if [[ -O "$log_dir" ]]; then
+      chmod u+rwx "$log_dir" 2>/dev/null || true
+    fi
+    if [[ -f "$lock_file" && ! -L "$lock_file" && -O "$lock_file" ]]; then
+      chmod u+rw "$lock_file" 2>/dev/null || true
+    fi
+    exec {lock_fd}<>"$lock_file"
+    if ! flock -n "$lock_fd"; then
+      exec {lock_fd}>&-
+      echo "Error: Another factory operation is currently running for '${wo_slug}' (lock held at ${lock_file})." >&2
+      return 1
+    fi
+  fi
+
+  local rc=0
+  local owner
+  owner="$(id -un)"
+
+  if [[ -L "$worktree_dir" ]]; then
+    rm -f "$worktree_dir" || rc=$?
+  elif [[ -d "$worktree_dir" ]]; then
+    if [[ -O "$worktree_dir" ]]; then
+      chmod a-t,u+rwx "$worktree_dir" 2>/dev/null || true
+    fi
+    factory_cleanup_stage_dir "$worktree_dir" build qa
+    _factory_restore_owner_perms "$worktree_dir" "$owner"
+    rm -rf "$worktree_dir" || rc=$?
+  fi
+
+  if [[ -n "$lock_fd" ]]; then
+    exec {lock_fd}>&-
+    lock_fd=""
+  fi
+
+  if (( rc == 0 )); then
+    if [[ -L "$log_dir" ]]; then
+      rm -f "$log_dir" || rc=$?
+    elif [[ -d "$log_dir" ]]; then
+      _factory_restore_owner_perms "$log_dir" "$owner"
+      rm -rf "$log_dir" || rc=$?
+    fi
+  fi
+
+  return "$rc"
+}
+
 factory_prepare_clone_git_perms() {
   local clone_dir="$1"
   local role="$2"

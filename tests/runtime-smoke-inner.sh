@@ -60,6 +60,8 @@ setup-container.sh --help >/dev/null
 command -v sync-from-host.sh >/dev/null
 sync-from-host.sh --help >/dev/null
 command -v run-wo.sh >/dev/null
+command -v clean-wo.sh >/dev/null
+clean-wo.sh --help >/dev/null
 command -v check-updates.sh >/dev/null
 check-updates.sh --help >/dev/null
 test "$(command -v agy)" = "/usr/local/bin/agy"
@@ -278,6 +280,11 @@ chmod 0755 "${SMOKE_STUB_DIR}/agy"
     echo "ERROR: /tmp/factory-review-logs-* directory leaked after run-wo.sh" >&2
     exit 1
   fi
+  clean-wo.sh --list | grep -qF "wo-001-smoke-uid"
+  FACTORY_ISOLATE_UID=1 clean-wo.sh --yes --delete-branch wo-001-smoke-uid >/dev/null
+  test ! -d /workspace/.worktrees/wo-001-smoke-uid
+  test ! -d /workspace/.worktrees/.logs/wo-001-smoke-uid
+  FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" run-wo.sh --fresh docs/work-orders/WO-001-smoke-uid.md >/dev/null
   printf 'n\ny\nn\ny\n' | FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" ship-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
   test -f /outbox/wo-001-smoke-uid.bundle
   test -f /outbox/wo-001-smoke-uid-logs/trailers.txt

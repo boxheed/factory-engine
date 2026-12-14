@@ -273,16 +273,12 @@ if [[ -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" && -d "$LOG_DIR" ]]; 
 fi
 
 echo "=== Cleaning up isolated clone, branch, and run logs ==="
-if [[ -d "$WORKTREE_DIR" ]]; then
-  factory_cleanup_stage_dir "$WORKTREE_DIR"
-  find "$WORKTREE_DIR" ! -type l -user "$(id -un)" -exec chmod u+rwX {} + 2>/dev/null || true
-  rm -rf "$WORKTREE_DIR"
-fi
 "$_FACTORY_GIT_BIN" branch -d "$BRANCH_NAME"
 if [[ "$SHIP_LOCK_OPEN" == true ]]; then
   exec 9>&-
+  SHIP_LOCK_OPEN=false
 fi
-rm -rf "$LOG_DIR"
+factory_clean_worktree "$REPO_ROOT" "$WO_SLUG"
 
 # Export a self-contained Git bundle for human pull when running with read-only /repo
 BUNDLE_PATH=""

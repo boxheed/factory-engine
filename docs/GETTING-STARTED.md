@@ -138,6 +138,8 @@ Run from your project's root directory on the host (Git Bash on Windows, or macO
 
 - **Upkeep commands inside the container:**
   - `sync-from-host.sh` — fast-forwards your current `/workspace` branch from new host commits.
+  - `clean-wo.sh --list` / `clean-wo.sh [--delete-branch] <wo-file-or-slug>` — inspects or safely removes stalled/abandoned Work Order clones, logs (normalizing stage-owned permissions), and optional unmerged `feat/<slug>` branches.
+  - `run-wo.sh --fresh <wo>` — clears any stale worktree and logs for a Work Order and restarts from Attempt 1.
   - `lint-wiki.sh` / `lint-wiki.sh --fix` — read-only wiki drift check or safe link/index cleanup.
   - `check-updates.sh` — checks upstream freshness for `agy`, `obsidian-wiki`, and the base image digest.
 - **Empty `/workspace` after an interrupted container start:** Run `setup-workspace.sh /repo /workspace` inside the container terminal.
