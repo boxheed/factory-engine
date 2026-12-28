@@ -337,8 +337,9 @@ CRASH_EOF
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" run-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
   test ! -e /workspace/.worktrees/wo-001-smoke-uid/.git/stage-index
   test ! -e /workspace/.worktrees/wo-001-smoke-uid/.git/refs/heads/feat/wo-001-smoke-uid.lock
-  git -C /workspace/.worktrees/wo-001-smoke-uid log --format=%s | grep -qxF "feat(app): commit before simulated crash"
-  git -C /workspace/.worktrees/wo-001-smoke-uid log --format=%s | grep -qxF "feat(app): resumed after crash"
+  resumed_subjects="$(git -C /workspace/.worktrees/wo-001-smoke-uid log --format=%s)"
+  grep -qxF "feat(app): commit before simulated crash" <<< "$resumed_subjects"
+  grep -qxF "feat(app): resumed after crash" <<< "$resumed_subjects"
   test -f /workspace/.worktrees/.logs/wo-001-smoke-uid/trailers.txt.hmac
   for leaked_glob in "/tmp/factory-retry-build-*" "/tmp/factory-retry-qa-*" "/tmp/factory-review-logs-*"; do
     if compgen -G "$leaked_glob" >/dev/null; then
@@ -347,7 +348,8 @@ CRASH_EOF
     fi
   done
 
-  clean-wo.sh --list | grep -qF "wo-001-smoke-uid"
+  clean_list="$(clean-wo.sh --list)"
+  grep -qF "wo-001-smoke-uid" <<< "$clean_list"
   FACTORY_ISOLATE_UID=1 clean-wo.sh --yes --delete-branch wo-001-smoke-uid >/dev/null
   test ! -d /workspace/.worktrees/wo-001-smoke-uid
   test ! -d /workspace/.worktrees/.logs/wo-001-smoke-uid
