@@ -57,7 +57,7 @@ dev/
 1. **Read-Only Host Repository (`/repo:ro`):** Consumer containers mount your host checkout `readonly` at `/repo` and clone it into a fast Linux Docker volume at `/workspace` via `setup-workspace.sh`.
 2. **Read-Only Ring-0 Engine (`/opt/factory:ro`):** `factory-engine` is mounted `readonly`, while `/etc/factory/skills.json`, `/opt/external-skills/`, `/usr/local/bin/agy`, and `/usr/local/libexec/factory/run-stage` are `root`-owned read-only.
 3. **Per-Stage UID Isolation & Hardened Clones:** `run-wo.sh` creates an isolated local clone per Work Order and runs `build`, `qa`, `review`, and `wiki` under separate unprivileged `factory-*` UIDs (via one-way `sudo` with zero `root` escalation), each with `NoNewPrivs: 1` and a fresh ephemeral `HOME`. Kernel permissions, `githooks/pre-commit`, and post-stage guards enforce role path bounds.
-4. **HMAC-Signed Provenance & Human-Gated Shipping (`/outbox`):** `run-wo.sh` signs `trailers.txt` with an auto-generated, orchestrator-private HMAC-SHA256 key (`~/.factory/hmac.key`). `ship-wo.sh` verifies `trailers.txt.hmac`, merges onto local `main`, compiles `docs/wiki`, archives logs, and exports `/outbox/<wo-slug>.bundle` for deliberate host pull.
+4. **HMAC-Signed Provenance & Human-Gated Shipping (`/outbox`):** `run-wo.sh` signs `trailers.txt` with an auto-generated, orchestrator-private HMAC-SHA256 key (`~/.factory/hmac.key`). `ship-wo.sh` verifies `trailers.txt.hmac`, merges onto the active local integration branch (e.g. `main` or `develop`), compiles `docs/wiki`, archives logs, and exports `/outbox/<wo-slug>.bundle` for deliberate host pull.
 
 For the full threat model, UID/Git permission matrix, container capability hardening, HMAC rebuild behavior, supply-chain automation, and deliberate non-goals, see **[docs/SECURITY.md](docs/SECURITY.md)**.
 
@@ -90,7 +90,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
      ```
    - **Optional host bind mount:** Replace the `/outbox` mount in `<your-project>/.devcontainer/devcontainer.json` with a host bind mount (e.g. `"source=${localWorkspaceFolder}/../outbox,target=/outbox,type=bind"`) and pull directly:
      ```bash
-     git pull ../outbox/wo-001-csv-export.bundle main
+     git pull ../outbox/wo-001-csv-export.bundle <branch>   # e.g. main or develop
      ```
 5. **Sync new host commits into `/workspace` & run upkeep:**
    ```bash
@@ -171,7 +171,7 @@ Manual checklist:
 | `FACTORY_STAGE_TIMEOUT` | `60m` | Wall-clock limit per non-interactive agent stage (build, QA, review, wiki). Uses GNU `timeout` syntax; `0` or empty disables. |
 | `FACTORY_STAGE_KILL_GRACE` | `30s` | Grace period after `SIGTERM` before a timed-out agent is `SIGKILL`ed. |
 | `FACTORY_MAX_ATTEMPTS` | `3` | Default attempt limit per `run-wo.sh` invocation (overridable via `--max-attempts N`). |
-| `DEFAULT_BRANCH` | `main` | Default target branch for `setup-workspace.sh` and `ship-wo.sh`. |
+| `DEFAULT_BRANCH` | `main` | When unset, `ship-wo.sh` ships to the active checked-out branch matching the Work Order's verified `Base-Branch` (e.g. `develop` or `main`). Set explicitly to pin the required branch for `ship-wo.sh`; also used as `setup-workspace.sh`'s detached-HEAD fallback. |
 | `VERIFY_CMD` | `./scripts/verify.sh` | Deterministic sensor command executed by `run-wo.sh`. |
 | `WIKI_DIR` | `docs/wiki` | Path to the project knowledge base vault. |
 | `FACTORY_EXTRA_PROTECTED_PATHS` | `""` | Colon-separated extra paths protected from `FACTORY_ROLE=build` (e.g. `package.json:config/lock.json`). |

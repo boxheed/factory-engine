@@ -15,7 +15,7 @@ You are operating in **fresh-context read-only review mode**. Do not edit source
 ## Steps
 
 1. Read `AGENTS.md`, `docs/wiki/index.md` (to check for architectural drift), the relevant Work Order in `docs/work-orders/`, and any referenced ADRs in `docs/adrs/`.
-2. Inspect the branch commits and full diff against the base branch (`DEFAULT_BRANCH`, default `main` — e.g. `git log <base>..HEAD` and `git diff <base>...HEAD`), covering both `/factory-build`'s implementation commits and `/factory-qa`'s `tests/acceptance/` commit.
+2. Inspect the branch commits and full diff against the base branch provided in the prompt (or the clone's `origin/HEAD`, e.g. `develop` or `main` — `git log <base>..HEAD` and `git diff <base>...HEAD`), covering both `/factory-build`'s implementation commits and `/factory-qa`'s `tests/acceptance/` commit.
 3. Audit the changes across five checks:
    - **Spec compliance:** Does `/factory-build`'s diff satisfy every item in the Work Order's Goal and Definition of Done without violating Non-Goals?
    - **QA acceptance audit:** Read the QA log path provided in the prompt (if any) and inspect `/factory-qa`'s `tests/acceptance/` commit alongside `/factory-build`'s code diff to confirm every Acceptance Scenario is genuinely tested, cross-checking QA log claims against the actual diff and flagging any weakened assertions, missing scenarios, or unjustified modifications to existing acceptance tests.

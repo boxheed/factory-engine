@@ -96,7 +96,7 @@ setup-container.sh --check
 ```bash
 plan-wo.sh json-formatter
 ```
-Inside `agy`, run `/factory-plan docs/work-orders/WO-001-json-formatter.md`, describe a bounded feature (for example, a zero-dependency CLI in `src/cli.js` that formats JSON from a file or stdin and exits non-zero on invalid input), answer any clarifying questions, exit `agy`, and enter **`y`** to mark the Work Order `Approved` and commit it to `main`.
+Inside `agy`, run `/factory-plan docs/work-orders/WO-001-json-formatter.md`, describe a bounded feature (for example, a zero-dependency CLI in `src/cli.js` that formats JSON from a file or stdin and exits non-zero on invalid input), answer any clarifying questions, exit `agy`, and enter **`y`** to mark the Work Order `Approved` and commit it to your current branch (e.g. `main` or `develop` in git-flow).
 
 ### 2. Build, Verify, QA & Review (`run-wo.sh`)
 ```bash
@@ -108,13 +108,13 @@ run-wo.sh docs/work-orders/WO-001-json-formatter.md
 3. **`[3/4] INDEPENDENT QA`** (`factory-qa` UID) — fresh-context black-box tests in `tests/acceptance/`, ending in `VERDICT: PASS` or `VERDICT: FAIL`.
 4. **`[4/4] INDEPENDENT REVIEW`** (`factory-review` UID, strictly read-only) — audits diff + `verify.log` + `qa.log`, ending in `VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`, or `VERDICT: BLOCK`.
 
-Retryable failures (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) automatically retry up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs into the next attempt. On full pass, `run-wo.sh` HMAC-signs `trailers.txt.hmac` and fetches `feat/wo-001-json-formatter` back into `/workspace`.
+Retryable failures (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) automatically retry up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs into the next attempt. On full pass, `run-wo.sh` records `Base-Branch`, HMAC-signs `trailers.txt.hmac`, and fetches `feat/wo-001-json-formatter` back into `/workspace`.
 
 ### 3. Ship (`ship-wo.sh`)
 ```bash
 ship-wo.sh docs/work-orders/WO-001-json-formatter.md
 ```
-Verifies `trailers.txt.hmac` and matching commit SHAs, shows the diff summary and provenance trailers, and on **`y`** merges `--no-ff` into local `main`, compiles changes into `docs/wiki/`, marks `WO-001` `Done`, updates `metrics/run-log.md`, archives logs to `/outbox/wo-001-json-formatter-logs/`, cleans up the worktree/branch, and exports `/outbox/wo-001-json-formatter.bundle`.
+Verifies `trailers.txt.hmac`, matching commit SHAs, and that your checked-out branch matches the Work Order's verified `Base-Branch` (refusing accidental branch mismatches unless `--allow-branch-mismatch` is passed; set `DEFAULT_BRANCH` explicitly if you want to pin a required branch). Shows the diff summary and provenance trailers, and on **`y`** merges `--no-ff` into the active local branch (e.g. `main` or `develop`), compiles changes into `docs/wiki/`, marks `WO-001` `Done`, updates `metrics/run-log.md`, archives logs to `/outbox/wo-001-json-formatter-logs/`, cleans up the worktree/branch, and exports `/outbox/wo-001-json-formatter.bundle` containing that branch.
 
 ---
 

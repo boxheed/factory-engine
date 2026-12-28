@@ -138,6 +138,22 @@ if [[ ! -d "$WORKTREE_DIR" ]]; then
   fi
 fi
 
+BASE_BRANCH=""
+WORKTREE_ORIGIN_HEAD="$(factory_guard_git -C "$WORKTREE_DIR" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+if [[ "$WORKTREE_ORIGIN_HEAD" == origin/* ]]; then
+  _candidate_base="${WORKTREE_ORIGIN_HEAD#origin/}"
+  if [[ -n "$_candidate_base" && "$_candidate_base" != "$BRANCH_NAME" ]]; then
+    BASE_BRANCH="$_candidate_base"
+  fi
+fi
+if [[ -z "$BASE_BRANCH" ]]; then
+  _current_repo_branch="$(factory_guard_git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [[ -n "$_current_repo_branch" && "$_current_repo_branch" != "HEAD" && "$_current_repo_branch" != "$BRANCH_NAME" ]]; then
+    BASE_BRANCH="$_current_repo_branch"
+  fi
+fi
+unset _candidate_base _current_repo_branch
+
 for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
   rm -f "$RETRY_SENTINEL"
   ATTEMPT_RC=0
@@ -323,6 +339,9 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     fi
 
     REVIEW_PROMPT="Consult ${WIKI_DIR}/index.md to check for architectural drift, then follow ${FACTORY_HOME}/skills/factory-review/SKILL.md for ${WO_FILE}."
+    if [[ -n "$BASE_BRANCH" ]]; then
+      REVIEW_PROMPT="${REVIEW_PROMPT} Compare changes against base branch '${BASE_BRANCH}' (origin/${BASE_BRANCH})."
+    fi
     if [[ -f "${LOG_DIR}/verify.log" ]]; then
       REVIEW_PROMPT="${REVIEW_PROMPT} Deterministic verification (${VERIFY_CMD}) output is at ${REVIEW_VERIFY_LOG_PATH}."
     fi
@@ -352,8 +371,12 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     TOTAL_ELAPSED="$(( $(date +%s) - PIPELINE_START ))s"
     VERIFIED_SHA="$(factory_guard_git rev-parse --short HEAD)"
 
-    cat <<EOF > "$TRAILERS_FILE"
-Work-Order: ${WO_FILE}
+    {
+      echo "Work-Order: ${WO_FILE}"
+      if [[ -n "$BASE_BRANCH" ]]; then
+        echo "Base-Branch: ${BASE_BRANCH}"
+      fi
+      cat <<EOF
 Verified-Commit: ${VERIFIED_SHA}
 Factory-Attempts: ${ATTEMPTS}
 Build-Model: ${BUILD_MODEL}
@@ -365,6 +388,7 @@ Review-Verdict: ${REVIEW_VERDICT}
 Stage-Durations: build=${BUILD_ELAPSED} verify=${VERIFY_ELAPSED} qa=${QA_ELAPSED} review=${REVIEW_ELAPSED} total=${TOTAL_ELAPSED}
 Factory-Timestamp: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 EOF
+    } > "$TRAILERS_FILE"
     factory_sign_file_hmac "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"
   )
   ATTEMPT_RC=$?

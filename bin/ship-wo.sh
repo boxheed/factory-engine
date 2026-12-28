@@ -5,14 +5,43 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-if [[ $# -lt 1 ]]; then
-  echo "Usage: ship-wo.sh <path-to-work-order>"
+ALLOW_BRANCH_MISMATCH=false
+WO_ARG=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --allow-branch-mismatch)
+      ALLOW_BRANCH_MISMATCH=true
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: ship-wo.sh [--allow-branch-mismatch] <path-to-work-order>"
+      echo "  --allow-branch-mismatch  Allow shipping into a branch different from the verified Base-Branch"
+      echo "Example: ship-wo.sh docs/work-orders/WO-001-csv-export.md"
+      exit 0
+      ;;
+    -*)
+      echo "Error: Unknown option: $1" >&2
+      exit 1
+      ;;
+    *)
+      if [[ -n "$WO_ARG" ]]; then
+        echo "Error: Unexpected argument: $1" >&2
+        exit 1
+      fi
+      WO_ARG="$1"
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "$WO_ARG" ]]; then
+  echo "Usage: ship-wo.sh [--allow-branch-mismatch] <path-to-work-order>"
   echo "Example: ship-wo.sh docs/work-orders/WO-001-csv-export.md"
   exit 1
 fi
 
 REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
-WO_FILE="$(factory_repo_relpath "$REPO_ROOT" "$1")"
+WO_FILE="$(factory_repo_relpath "$REPO_ROOT" "$WO_ARG")"
 cd "$REPO_ROOT"
 
 WO_SLUG="$(basename "$WO_FILE" .md | tr '[:upper:]' '[:lower:]')"
@@ -38,13 +67,22 @@ factory_enforce_hooks_path
 
 # Pre-flight checks
 CURRENT_BRANCH="$(factory_guard_git rev-parse --abbrev-ref HEAD)"
-if [[ "$CURRENT_BRANCH" != "$DEFAULT_BRANCH" ]]; then
+if [[ "$CURRENT_BRANCH" == "HEAD" ]]; then
+  echo "Error: HEAD is detached. Switch to your target branch before running ship-wo.sh." >&2
+  exit 1
+fi
+if [[ "$CURRENT_BRANCH" == "$BRANCH_NAME" ]]; then
+  echo "Error: Cannot ship '${BRANCH_NAME}' into itself. Switch to your target branch before running ship-wo.sh." >&2
+  exit 1
+fi
+if [[ -n "${_FACTORY_DEFAULT_BRANCH_EXPLICIT:-}" && "$CURRENT_BRANCH" != "$DEFAULT_BRANCH" ]]; then
   echo "Error: Run ship-wo.sh from '${DEFAULT_BRANCH}' (currently on '${CURRENT_BRANCH}')." >&2
   exit 1
 fi
+TARGET_BRANCH="$CURRENT_BRANCH"
 
 if [[ -n "$(factory_guard_git status --porcelain)" ]]; then
-  echo "Error: Working tree on '${DEFAULT_BRANCH}' has uncommitted changes. Commit or stash them first." >&2
+  echo "Error: Working tree on '${TARGET_BRANCH}' has uncommitted changes. Commit or stash them first." >&2
   exit 1
 fi
 
@@ -82,6 +120,23 @@ if [[ "$TRAILER_WO" != "$WO_FILE" || "$TRAILER_QA" != "PASS" || "$TRAILER_RV" !=
   exit 1
 fi
 
+VERIFIED_BASE_BRANCH="$(awk -F': *' '/^Base-Branch:/ {print $2; exit}' "$TRAILERS_FILE" || true)"
+if [[ -z "$VERIFIED_BASE_BRANCH" ]]; then
+  WORKTREE_ORIGIN_HEAD="$(factory_guard_git -C "$WORKTREE_DIR" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  if [[ "$WORKTREE_ORIGIN_HEAD" == origin/* ]]; then
+    _candidate_base="${WORKTREE_ORIGIN_HEAD#origin/}"
+    if [[ -n "$_candidate_base" && "$_candidate_base" != "$BRANCH_NAME" ]]; then
+      VERIFIED_BASE_BRANCH="$_candidate_base"
+    fi
+  fi
+  unset _candidate_base
+fi
+if [[ -n "$VERIFIED_BASE_BRANCH" && "$TARGET_BRANCH" != "$VERIFIED_BASE_BRANCH" && "$ALLOW_BRANCH_MISMATCH" != true ]]; then
+  echo "Error: ${WO_FILE} was verified against branch '${VERIFIED_BASE_BRANCH}' (currently on '${TARGET_BRANCH}')." >&2
+  echo "Switch to '${VERIFIED_BASE_BRANCH}' before shipping, or pass --allow-branch-mismatch if merging into '${TARGET_BRANCH}' is intentional." >&2
+  exit 1
+fi
+
 WORKTREE_SHA="$(factory_guard_git -C "$WORKTREE_DIR" rev-parse --short HEAD)"
 BRANCH_SHA="$(factory_guard_git rev-parse --short "$BRANCH_NAME")"
 VERIFIED_SHA="$(awk -F': *' '/^Verified-Commit:/ {print $2}' "$TRAILERS_FILE" || true)"
@@ -95,8 +150,8 @@ if [[ -d "$WIKI_DIR" ]]; then
   factory_validate_models "$WIKI_MODEL"
 fi
 
-echo "=== Diff Summary (${DEFAULT_BRANCH}...${BRANCH_NAME}) ==="
-git diff --stat "${DEFAULT_BRANCH}...${BRANCH_NAME}"
+echo "=== Diff Summary (${TARGET_BRANCH}...${BRANCH_NAME}) ==="
+git diff --stat "${TARGET_BRANCH}...${BRANCH_NAME}"
 
 echo ""
 echo "=== Factory Provenance ==="
@@ -106,7 +161,7 @@ echo "HMAC-Signature: ${HMAC_STATUS}"
 echo ""
 read -r -p "View full diff before deciding? [y/N] " SHOW_DIFF
 if [[ "$SHOW_DIFF" =~ ^[Yy]$ ]]; then
-  git diff "${DEFAULT_BRANCH}...${BRANCH_NAME}"
+  git diff "${TARGET_BRANCH}...${BRANCH_NAME}"
 fi
 
 echo ""
@@ -126,7 +181,7 @@ else
 fi
 
 echo ""
-read -r -p "Merge ${BRANCH_NAME} into local ${DEFAULT_BRANCH}, compile to wiki, and clean up? [y/N] " CONFIRM
+read -r -p "Merge ${BRANCH_NAME} into local ${TARGET_BRANCH}, compile to wiki, and clean up? [y/N] " CONFIRM
 if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
   echo "Aborted. Worktree left intact at ${WORKTREE_DIR}."
   exit 0
@@ -150,7 +205,7 @@ REVIEW_VERDICT="$(trailer_value Review-Verdict)"
 REVIEW_MODEL="$(trailer_value Review-Model)"
 
 # Transactional ship: if anything fails between the merge and the final factory
-# commit, restore DEFAULT_BRANCH to its pre-ship state. The feature branch,
+# commit, restore TARGET_BRANCH to its pre-ship state. The feature branch,
 # worktree, and verification record are untouched until SHIP_COMMITTED=true,
 # so ship-wo.sh can simply be re-run after fixing the cause.
 SHIP_COMMITTED=false
@@ -158,7 +213,7 @@ rollback_ship() {
   local rc=$?
   if [[ "$SHIP_COMMITTED" != true ]] && (( rc != 0 )); then
     echo "" >&2
-    echo "=== SHIP FAILED (exit ${rc}): rolling back ${DEFAULT_BRANCH} to ${PRE_SHIP_SHA} ===" >&2
+    echo "=== SHIP FAILED (exit ${rc}): rolling back ${TARGET_BRANCH} to ${PRE_SHIP_SHA} ===" >&2
     factory_guard_git merge --abort >/dev/null 2>&1 || true
     factory_guard_git reset --hard --quiet "$PRE_SHIP_SHA_FULL" || true
     # The pre-flight check guaranteed a clean tree, so any untracked files now
@@ -257,7 +312,7 @@ LOG_MSG="$(printf "chore(factory): mark %s done and log run\n\nRefs: %s\nMerge-C
   "$WO_ID" "$WO_ID" "$MERGE_SHA")"
 "$_FACTORY_GIT_BIN" commit -m "$LOG_MSG"
 
-# Point of no return: DEFAULT_BRANCH now holds the complete shipped state.
+# Point of no return: TARGET_BRANCH now holds the complete shipped state.
 # Failures during cleanup/export below must not roll it back.
 SHIP_COMMITTED=true
 
@@ -284,7 +339,7 @@ factory_clean_worktree "$REPO_ROOT" "$WO_SLUG"
 BUNDLE_PATH=""
 if [[ -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" ]]; then
   BUNDLE_PATH="${FACTORY_OUTBOX_DIR}/${WO_SLUG}.bundle"
-  git bundle create "$BUNDLE_PATH" "$DEFAULT_BRANCH" >/dev/null
+  git bundle create "$BUNDLE_PATH" "$TARGET_BRANCH" >/dev/null
   echo "=== Exported verified bundle: ${BUNDLE_PATH} ==="
 fi
 
@@ -293,11 +348,11 @@ if [[ -d "$FACTORY_OUTBOX_DIR" && -O "$FACTORY_OUTBOX_DIR" ]]; then
   chmod 0700 "$FACTORY_OUTBOX_DIR" 2>/dev/null || true
 fi
 
-echo "=== Shipped ${WO_ID} locally to ${DEFAULT_BRANCH} ==="
+echo "=== Shipped ${WO_ID} locally to ${TARGET_BRANCH} ==="
 if [[ -n "$BUNDLE_PATH" ]]; then
   echo "To pull into your host repository from the bundle:"
-  echo "  git pull ${BUNDLE_PATH} ${DEFAULT_BRANCH}"
+  echo "  git pull ${BUNDLE_PATH} ${TARGET_BRANCH}"
 else
-  echo "When ready to publish: git push origin ${DEFAULT_BRANCH}"
+  echo "When ready to publish: git push origin ${TARGET_BRANCH}"
 fi
 echo "To unpick locally before pushing: git branch ${BRANCH_NAME} ${VERIFIED_SHA} && git reset --hard ${PRE_SHIP_SHA}"

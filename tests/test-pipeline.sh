@@ -269,6 +269,14 @@ SHIM
         echo "Verified verify.log and qa.log."
         echo "VERDICT: APPROVE"
         ;;
+      review_verify_develop_base)
+        if [[ "$PROMPT_ARG" != *"base branch 'develop' (origin/develop)"* ]]; then
+          echo "Missing develop base branch guidance in review prompt: ${PROMPT_ARG}" >&2
+          exit 1
+        fi
+        echo "Verified develop base branch in review prompt."
+        echo "VERDICT: APPROVE"
+        ;;
       *)
         echo "Looks clean and compliant."
         echo "VERDICT: APPROVE"
@@ -983,6 +991,135 @@ if [[ ! -e "${EPDIRTY_LOG_DIR}/trailers.txt" && ! -e "${EPDIRTY_LOG_DIR}/trailer
   pass "untracked FACTORY_EXTRA_PROTECTED_PATHS failure leaves no trailers.txt or trailers.txt.hmac"
 else
   fail "trailers.txt or trailers.txt.hmac written on extra-protected failure"
+fi
+
+# --- Test 20: git-flow / develop integration branch support & branch guards ---
+# 20a: End-to-end plan -> run -> ship on develop with DEFAULT_BRANCH unset
+TMP_DEV="$(make_temp_dir)"
+PROJ_DEV="${TMP_DEV}/proj"
+OUTBOX_DEV="${TMP_DEV}/outbox"
+mkdir -p "$OUTBOX_DEV"
+make_sample_project "$PROJ_DEV"
+MAIN_DEV_SHA="$(git -C "$PROJ_DEV" rev-parse main)"
+git -C "$PROJ_DEV" checkout -q -b develop
+(
+  cd "$PROJ_DEV"
+  env -u DEFAULT_BRANCH bash -c "printf 'y\n' | plan-wo.sh dev-flow >/dev/null"
+  env -u DEFAULT_BRANCH STUB_AGY_SCENARIO=review_verify_develop_base run-wo.sh docs/work-orders/WO-001-dev-flow.md >/dev/null
+)
+DEV_TRAILERS="${PROJ_DEV}/.worktrees/.logs/wo-001-dev-flow/trailers.txt"
+assert_contains "$(cat "$DEV_TRAILERS")" "Base-Branch: develop" "run-wo.sh records Base-Branch: develop in trailers.txt"
+(
+  cd "$PROJ_DEV"
+  printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_DEV" STUB_AGY_SCENARIO=happy \
+    ship-wo.sh docs/work-orders/WO-001-dev-flow.md >/dev/null
+)
+assert_contains "$(cat "${PROJ_DEV}/docs/work-orders/WO-001-dev-flow.md")" "**Status:** Done" "ship-wo.sh on develop marks WO Done"
+assert_eq "$(git -C "$PROJ_DEV" rev-parse main)" "$MAIN_DEV_SHA" "ship-wo.sh on develop leaves main untouched"
+assert_file_exists "${OUTBOX_DEV}/wo-001-dev-flow.bundle" "ship-wo.sh on develop exports bundle"
+DEV_BUNDLE_HEADS="$(git bundle list-heads "${OUTBOX_DEV}/wo-001-dev-flow.bundle")"
+assert_contains "$DEV_BUNDLE_HEADS" "refs/heads/develop" "develop bundle contains refs/heads/develop"
+if grep -q "refs/heads/main" <<< "$DEV_BUNDLE_HEADS"; then
+  fail "develop bundle unexpectedly contains refs/heads/main"
+else
+  pass "develop bundle omits refs/heads/main"
+fi
+
+# 20b: Branch mismatch refusal protects main, and --allow-branch-mismatch overrides explicitly
+TMP_MIS="$(make_temp_dir)"
+PROJ_MIS="${TMP_MIS}/proj"
+OUTBOX_MIS="${TMP_MIS}/outbox"
+mkdir -p "$OUTBOX_MIS"
+make_sample_project "$PROJ_MIS"
+MAIN_MIS_SHA="$(git -C "$PROJ_MIS" rev-parse main)"
+git -C "$PROJ_MIS" checkout -q -b develop
+(
+  cd "$PROJ_MIS"
+  env -u DEFAULT_BRANCH bash -c "printf 'y\n' | plan-wo.sh mis-flow >/dev/null"
+  env -u DEFAULT_BRANCH STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-mis-flow.md >/dev/null
+)
+git -C "$PROJ_MIS" checkout -q main
+if (cd "$PROJ_MIS" && printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_MIS" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-mis-flow.md >/dev/null 2>&1); then
+  fail "ship-wo.sh allowed shipping develop-verified WO onto main without override"
+else
+  pass "ship-wo.sh refuses shipping develop-verified WO onto main"
+fi
+assert_eq "$(git -C "$PROJ_MIS" rev-parse main)" "$MAIN_MIS_SHA" "refused mismatch leaves main unchanged"
+if [[ -d "${PROJ_MIS}/.worktrees/wo-001-mis-flow" ]]; then
+  pass "refused mismatch preserves worktree"
+else
+  fail "refused mismatch removed worktree"
+fi
+assert_file_exists "${PROJ_MIS}/.worktrees/.logs/wo-001-mis-flow/trailers.txt" "refused mismatch preserves trailers.txt"
+(
+  cd "$PROJ_MIS"
+  printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_MIS" STUB_AGY_SCENARIO=happy \
+    ship-wo.sh --allow-branch-mismatch docs/work-orders/WO-001-mis-flow.md >/dev/null
+)
+assert_contains "$(cat "${PROJ_MIS}/docs/work-orders/WO-001-mis-flow.md")" "**Status:** Done" "ship-wo.sh --allow-branch-mismatch allows intentional cross-branch ship"
+
+# 20c: Legacy trailers.txt without Base-Branch falls back to worktree origin/HEAD
+TMP_LEG="$(make_temp_dir)"
+PROJ_LEG="${TMP_LEG}/proj"
+OUTBOX_LEG="${TMP_LEG}/outbox"
+mkdir -p "$OUTBOX_LEG"
+make_sample_project "$PROJ_LEG"
+git -C "$PROJ_LEG" checkout -q -b develop
+(
+  cd "$PROJ_LEG"
+  env -u DEFAULT_BRANCH bash -c "printf 'y\n' | plan-wo.sh legacy-dev >/dev/null"
+  env -u DEFAULT_BRANCH STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-legacy-dev.md >/dev/null
+)
+LEG_TRAILERS="${PROJ_LEG}/.worktrees/.logs/wo-001-legacy-dev/trailers.txt"
+sed -i '/^Base-Branch:/d' "$LEG_TRAILERS"
+(
+  # shellcheck source=lib/common.sh
+  source "${ENGINE_ROOT}/lib/common.sh"
+  factory_sign_file_hmac "$LEG_TRAILERS" "${LEG_TRAILERS}.hmac"
+)
+git -C "$PROJ_LEG" checkout -q main
+if (cd "$PROJ_LEG" && printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_LEG" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-legacy-dev.md >/dev/null 2>&1); then
+  fail "ship-wo.sh allowed shipping legacy develop WO onto main"
+else
+  pass "ship-wo.sh legacy origin/HEAD fallback refuses main for develop WO"
+fi
+git -C "$PROJ_LEG" checkout -q develop
+(
+  cd "$PROJ_LEG"
+  printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_LEG" STUB_AGY_SCENARIO=happy \
+    ship-wo.sh docs/work-orders/WO-001-legacy-dev.md >/dev/null
+)
+assert_contains "$(cat "${PROJ_LEG}/docs/work-orders/WO-001-legacy-dev.md")" "**Status:** Done" "ship-wo.sh ships legacy develop WO on develop without re-running run-wo.sh"
+
+# 20d: Explicit DEFAULT_BRANCH pin, detached HEAD, and self-branch guards
+TMP_GRD="$(make_temp_dir)"
+PROJ_GRD="${TMP_GRD}/proj"
+OUTBOX_GRD="${TMP_GRD}/outbox"
+mkdir -p "$OUTBOX_GRD"
+make_sample_project "$PROJ_GRD"
+git -C "$PROJ_GRD" checkout -q -b develop
+(
+  cd "$PROJ_GRD"
+  env -u DEFAULT_BRANCH bash -c "printf 'y\n' | plan-wo.sh guard-dev >/dev/null"
+  env -u DEFAULT_BRANCH STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-guard-dev.md >/dev/null
+)
+git -C "$PROJ_GRD" checkout -q main
+if (cd "$PROJ_GRD" && printf 'n\ny\nn\ny\n' | DEFAULT_BRANCH=develop FACTORY_OUTBOX_DIR="$OUTBOX_GRD" STUB_AGY_SCENARIO=happy ship-wo.sh --allow-branch-mismatch docs/work-orders/WO-001-guard-dev.md >/dev/null 2>&1); then
+  fail "ship-wo.sh ignored explicit DEFAULT_BRANCH=develop pin when on main"
+else
+  pass "ship-wo.sh enforces explicit DEFAULT_BRANCH=develop pin"
+fi
+git -C "$PROJ_GRD" checkout -q --detach HEAD
+if (cd "$PROJ_GRD" && printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_GRD" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-guard-dev.md >/dev/null 2>&1); then
+  fail "ship-wo.sh allowed shipping from detached HEAD"
+else
+  pass "ship-wo.sh refuses detached HEAD"
+fi
+git -C "$PROJ_GRD" checkout -q feat/wo-001-guard-dev
+if (cd "$PROJ_GRD" && printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_GRD" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-guard-dev.md >/dev/null 2>&1); then
+  fail "ship-wo.sh allowed shipping feat/wo-001-guard-dev into itself"
+else
+  pass "ship-wo.sh refuses shipping feature branch into itself"
 fi
 
 finish_tests "test-pipeline"
