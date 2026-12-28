@@ -67,6 +67,11 @@ done
 
 case "$ROLE" in
   build)
+    if [[ -n "${STUB_BUILD_COUNTER_FILE:-}" ]]; then
+      _bcount=0
+      [[ -f "$STUB_BUILD_COUNTER_FILE" ]] && _bcount="$(cat "$STUB_BUILD_COUNTER_FILE")"
+      printf '%s\n' "$(( _bcount + 1 ))" > "$STUB_BUILD_COUNTER_FILE"
+    fi
     case "$SCENARIO" in
       build_protected_commit)
         printf '\n# tampered\n' >> scripts/verify.sh
@@ -169,7 +174,72 @@ SHIM
     esac
     ;;
   qa)
+    if [[ -n "${STUB_QA_COUNTER_FILE:-}" ]]; then
+      _qcount=0
+      [[ -f "$STUB_QA_COUNTER_FILE" ]] && _qcount="$(cat "$STUB_QA_COUNTER_FILE")"
+      printf '%s\n' "$(( _qcount + 1 ))" > "$STUB_QA_COUNTER_FILE"
+    fi
     case "$SCENARIO" in
+      qa_timeout_with_draft)
+        mkdir -p tests/acceptance
+        printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/wo001_draft.sh
+        echo "Writing partial acceptance draft before timeout"
+        sleep 30
+        ;;
+      qa_resume_finish_draft)
+        if [[ ! -f tests/acceptance/wo001_draft.sh ]]; then
+          echo "Expected preserved tests/acceptance/wo001_draft.sh on QA resume" >&2
+          exit 1
+        fi
+        qa_prev_re='Previous QA output is at ([^[:space:]]+/qa\.prev\.log)\.'
+        if [[ ! "$PROMPT_ARG" =~ $qa_prev_re ]]; then
+          echo "Missing qa.prev.log path in resumed QA prompt: ${PROMPT_ARG}" >&2
+          exit 1
+        fi
+        qa_prev_log="${BASH_REMATCH[1]}"
+        if [[ ! -r "$qa_prev_log" ]]; then
+          echo "Unreadable qa.prev.log at ${qa_prev_log}" >&2
+          exit 1
+        fi
+        git add tests/acceptance/wo001_draft.sh
+        git commit -q -m "test(qa): finish and commit resumed acceptance draft"
+        echo "Resumed and committed acceptance draft."
+        echo "VERDICT: PASS"
+        ;;
+      qa_pass_uncommitted)
+        mkdir -p tests/acceptance
+        printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/wo001_draft.sh
+        echo "All acceptance checks passed (forgot to commit)."
+        echo "VERDICT: PASS"
+        ;;
+      qa_resume_fail_then_pass)
+        local_count=0
+        if [[ -n "${STUB_COUNTER_FILE:-}" && -f "$STUB_COUNTER_FILE" ]]; then
+          local_count="$(cat "$STUB_COUNTER_FILE")"
+        fi
+        local_count=$(( local_count + 1 ))
+        if [[ -n "${STUB_COUNTER_FILE:-}" ]]; then
+          printf '%s\n' "$local_count" > "$STUB_COUNTER_FILE"
+        fi
+        if (( local_count == 1 )); then
+          if [[ ! -f tests/acceptance/wo001_draft.sh ]]; then
+            echo "Expected preserved tests/acceptance/wo001_draft.sh on resumed QA call" >&2
+            exit 1
+          fi
+          echo "Application defect found after resuming QA."
+          echo "VERDICT: FAIL"
+        else
+          if [[ -e tests/acceptance/wo001_draft.sh ]]; then
+            echo "Expected wo001_draft.sh to be rolled back before Build retry!" >&2
+            exit 1
+          fi
+          mkdir -p tests/acceptance
+          printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/wo001.sh
+          git add tests/acceptance/wo001.sh
+          git commit -q -m "test(qa): clean acceptance test after build retry"
+          echo "VERDICT: PASS"
+        fi
+        ;;
       qa_violation)
         printf '// qa touched src\n' >> src/feature.js
         echo "VERDICT: PASS"
@@ -240,6 +310,10 @@ SHIM
       review_block)
         echo "Security/architectural block: requires human clarification."
         echo "VERDICT: BLOCK"
+        ;;
+      review_hang)
+        echo "Starting review before timeout"
+        sleep 30
         ;;
       lint_readonly_violation)
         printf '\n<!-- illegal edit -->\n' >> docs/wiki/index.md
@@ -1120,6 +1194,162 @@ if (cd "$PROJ_GRD" && printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTB
   fail "ship-wo.sh allowed shipping feat/wo-001-guard-dev into itself"
 else
   pass "ship-wo.sh refuses shipping feature branch into itself"
+fi
+
+# --- Test 21: Stage checkpointing & auto-resume (QA/Review interruptions & fail-fast guard) ---
+# 21a: QA timeout preserves in-scope draft, writes stage.state, re-run skips build and ships cleanly
+TMP_21A="$(make_temp_dir)"
+PROJ_21A="${TMP_21A}/proj"
+OUTBOX_21A="${TMP_21A}/outbox"
+mkdir -p "$OUTBOX_21A"
+make_sample_project "$PROJ_21A"
+(
+  cd "$PROJ_21A"
+  printf 'y\n' | plan-wo.sh qa-resume >/dev/null
+  STUB_BUILD_COUNTER_FILE="${TMP_21A}/build.count" \
+  FACTORY_STAGE_TIMEOUT=2s FACTORY_STAGE_KILL_GRACE=1s \
+  STUB_AGY_SCENARIO=qa_timeout_with_draft \
+    run-wo.sh docs/work-orders/WO-001-qa-resume.md >/dev/null 2>&1 || true
+)
+S21A_LOG="${PROJ_21A}/.worktrees/.logs/wo-001-qa-resume"
+S21A_WT="${PROJ_21A}/.worktrees/wo-001-qa-resume"
+assert_file_exists "${S21A_WT}/tests/acceptance/wo001_draft.sh" "QA timeout preserves in-scope draft file"
+assert_file_exists "${S21A_LOG}/stage.state" "QA timeout writes stage.state checkpoint"
+assert_contains "$(cat "${S21A_LOG}/stage.state")" "RESUME_STAGE=qa" "stage.state records RESUME_STAGE=qa"
+assert_eq "$(cat "${TMP_21A}/build.count")" "1" "initial run executed build once"
+(
+  cd "$PROJ_21A"
+  STUB_BUILD_COUNTER_FILE="${TMP_21A}/build.count" \
+  STUB_AGY_SCENARIO=qa_resume_finish_draft \
+    run-wo.sh docs/work-orders/WO-001-qa-resume.md >/dev/null
+)
+assert_eq "$(cat "${TMP_21A}/build.count")" "1" "resumed QA run skipped build stage"
+assert_file_exists "${S21A_LOG}/trailers.txt" "resumed QA run wrote trailers.txt"
+assert_file_exists "${S21A_LOG}/trailers.txt.hmac" "resumed QA run wrote trailers.txt.hmac"
+if [[ ! -e "${S21A_LOG}/stage.state" ]]; then
+  pass "successful resumed run cleared stage.state"
+else
+  fail "stage.state remained after successful resumed run"
+fi
+(
+  cd "$PROJ_21A"
+  printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_21A" STUB_AGY_SCENARIO=happy \
+    ship-wo.sh docs/work-orders/WO-001-qa-resume.md >/dev/null
+)
+assert_contains "$(cat "${PROJ_21A}/docs/work-orders/WO-001-qa-resume.md")" "**Status:** Done" "ship-wo.sh ships QA-resumed WO cleanly"
+
+# 21b: Resumed QA returning FAIL rolls back preserved draft, clears stage.state, and retries Build cleanly
+TMP_21B="$(make_temp_dir)"
+PROJ_21B="${TMP_21B}/proj"
+make_sample_project "$PROJ_21B"
+(
+  cd "$PROJ_21B"
+  printf 'y\n' | plan-wo.sh qa-resume-fail >/dev/null
+  STUB_BUILD_COUNTER_FILE="${TMP_21B}/build.count" \
+  FACTORY_STAGE_TIMEOUT=2s FACTORY_STAGE_KILL_GRACE=1s \
+  STUB_AGY_SCENARIO=qa_timeout_with_draft \
+    run-wo.sh docs/work-orders/WO-001-qa-resume-fail.md >/dev/null 2>&1 || true
+)
+(
+  cd "$PROJ_21B"
+  STUB_BUILD_COUNTER_FILE="${TMP_21B}/build.count" \
+  STUB_COUNTER_FILE="${TMP_21B}/qa.resume.count" \
+  STUB_AGY_SCENARIO=qa_resume_fail_then_pass \
+    run-wo.sh docs/work-orders/WO-001-qa-resume-fail.md >/dev/null
+)
+assert_eq "$(cat "${TMP_21B}/build.count")" "2" "resumed QA FAIL rolled back draft and retried Build cleanly"
+assert_file_exists "${PROJ_21B}/.worktrees/.logs/wo-001-qa-resume-fail/trailers.txt" "retried pipeline succeeded after resumed QA FAIL"
+if [[ ! -e "${PROJ_21B}/.worktrees/.logs/wo-001-qa-resume-fail/stage.state" ]]; then
+  pass "stage.state cleared after resumed QA FAIL retry passed"
+else
+  fail "stage.state remained after resumed QA FAIL retry passed"
+fi
+
+# 21c: QA PASS with uncommitted files checkpoints RESUME_STAGE=qa / qa_uncommitted and resumes cleanly
+TMP_21C="$(make_temp_dir)"
+PROJ_21C="${TMP_21C}/proj"
+make_sample_project "$PROJ_21C"
+if (
+  cd "$PROJ_21C"
+  printf 'y\n' | plan-wo.sh qa-uncommitted >/dev/null
+  STUB_BUILD_COUNTER_FILE="${TMP_21C}/build.count" \
+  FACTORY_MAX_ATTEMPTS=1 STUB_AGY_SCENARIO=qa_pass_uncommitted \
+    run-wo.sh docs/work-orders/WO-001-qa-uncommitted.md >/dev/null 2>&1
+); then
+  fail "run-wo.sh unexpectedly succeeded with uncommitted QA files"
+else
+  pass "run-wo.sh halts when QA passes with uncommitted files"
+fi
+S21C_LOG="${PROJ_21C}/.worktrees/.logs/wo-001-qa-uncommitted"
+assert_contains "$(cat "${S21C_LOG}/stage.state")" "RESUME_STAGE=qa" "qa_uncommitted sets RESUME_STAGE=qa"
+assert_contains "$(cat "${S21C_LOG}/stage.state")" "RESUME_REASON=qa_uncommitted" "qa_uncommitted sets RESUME_REASON=qa_uncommitted"
+(
+  cd "$PROJ_21C"
+  STUB_BUILD_COUNTER_FILE="${TMP_21C}/build.count" \
+  STUB_AGY_SCENARIO=qa_resume_finish_draft \
+    run-wo.sh docs/work-orders/WO-001-qa-uncommitted.md >/dev/null
+)
+assert_eq "$(cat "${TMP_21C}/build.count")" "1" "qa_uncommitted resume skipped build stage"
+assert_file_exists "${S21C_LOG}/trailers.txt" "qa_uncommitted resume succeeded and wrote trailers.txt"
+
+# 21d: Review timeout checkpoints RESUME_STAGE=review and re-run skips BOTH Build and QA
+TMP_21D="$(make_temp_dir)"
+PROJ_21D="${TMP_21D}/proj"
+make_sample_project "$PROJ_21D"
+(
+  cd "$PROJ_21D"
+  printf 'y\n' | plan-wo.sh review-resume >/dev/null
+  STUB_BUILD_COUNTER_FILE="${TMP_21D}/build.count" \
+  STUB_QA_COUNTER_FILE="${TMP_21D}/qa.count" \
+  FACTORY_STAGE_TIMEOUT=2s FACTORY_STAGE_KILL_GRACE=1s \
+  STUB_AGY_SCENARIO=review_hang \
+    run-wo.sh docs/work-orders/WO-001-review-resume.md >/dev/null 2>&1 || true
+)
+S21D_LOG="${PROJ_21D}/.worktrees/.logs/wo-001-review-resume"
+assert_contains "$(cat "${S21D_LOG}/stage.state")" "RESUME_STAGE=review" "review timeout sets RESUME_STAGE=review"
+(
+  cd "$PROJ_21D"
+  STUB_BUILD_COUNTER_FILE="${TMP_21D}/build.count" \
+  STUB_QA_COUNTER_FILE="${TMP_21D}/qa.count" \
+  STUB_AGY_SCENARIO=happy \
+    run-wo.sh docs/work-orders/WO-001-review-resume.md >/dev/null
+)
+assert_eq "$(cat "${TMP_21D}/build.count")" "1" "resumed review skipped build stage"
+assert_eq "$(cat "${TMP_21D}/qa.count")" "1" "resumed review skipped QA stage"
+assert_contains "$(cat "${S21D_LOG}/trailers.txt")" "Verify-Sensor: PASS" "resumed review trailers preserve Verify-Sensor: PASS"
+assert_contains "$(cat "${S21D_LOG}/trailers.txt")" "QA-Verdict: PASS" "resumed review trailers preserve QA-Verdict: PASS"
+if [[ ! -e "${S21D_LOG}/stage.state" ]]; then
+  pass "resumed review cleared stage.state"
+else
+  fail "stage.state remained after resumed review"
+fi
+
+# 21e: Pre-build protected-path fail-fast guard stops before invoking /factory-build
+TMP_21E="$(make_temp_dir)"
+PROJ_21E="${TMP_21E}/proj"
+make_sample_project "$PROJ_21E"
+(
+  cd "$PROJ_21E"
+  printf 'y\n' | plan-wo.sh prebuild-guard >/dev/null
+  FAIL_VERIFY=1 FACTORY_MAX_ATTEMPTS=1 STUB_AGY_SCENARIO=happy \
+    run-wo.sh docs/work-orders/WO-001-prebuild-guard.md >/dev/null 2>&1 || true
+)
+mkdir -p "${PROJ_21E}/.worktrees/wo-001-prebuild-guard/tests/acceptance"
+printf '# stray protected file\n' > "${PROJ_21E}/.worktrees/wo-001-prebuild-guard/tests/acceptance/stray.sh"
+if (
+  cd "$PROJ_21E"
+  STUB_BUILD_COUNTER_FILE="${TMP_21E}/build.count" \
+  STUB_AGY_SCENARIO=happy \
+    run-wo.sh docs/work-orders/WO-001-prebuild-guard.md >/dev/null 2>&1
+); then
+  fail "run-wo.sh ran build despite pre-existing dirty protected path"
+else
+  pass "run-wo.sh fails fast on pre-existing dirty protected path without stage.state"
+fi
+if [[ ! -e "${TMP_21E}/build.count" ]]; then
+  pass "pre-build fail-fast guard did not invoke /factory-build"
+else
+  fail "pre-build fail-fast guard unexpectedly invoked /factory-build"
 fi
 
 finish_tests "test-pipeline"

@@ -361,6 +361,118 @@ CRASH_EOF
   test ! -d /workspace/.worktrees/wo-001-smoke-uid
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" lint-wiki.sh >/dev/null
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" lint-wiki.sh --fix >/dev/null
+
+  # Multi-UID QA timeout & resume regression check
+  cat <<'QATIMEOUT_EOF' > "${SMOKE_STUB_DIR}/agy-qa-timeout"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "models" ]]; then
+  cat <<'MODELS'
+gemini-4-neon-high            Gemini 4 Neon High
+gemini-pro-orchestrator-neon  Gemini Pro Orchestrator
+gemini-4-hydrogen-high        Gemini 4 Hydrogen High
+claude-sonnet-5-5-medium      Claude Sonnet 5.5 Medium
+MODELS
+  exit 0
+fi
+case "${FACTORY_ROLE:-}" in
+  build)
+    mkdir -p src
+    printf 'export const resume = true;\n' > src/smoke-resume.js
+    git add src/smoke-resume.js
+    git commit -q -m "feat(app): implement smoke resume"
+    ;;
+  qa)
+    test "$(id -un)" = "factory-qa"
+    mkdir -p tests/acceptance
+    printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/wo001_resume_draft.sh
+    echo "Simulated QA timeout after creating draft"
+    exit 124
+    ;;
+  *)
+    echo "ERROR: unexpected role '${FACTORY_ROLE:-}' in agy-qa-timeout" >&2
+    exit 1
+    ;;
+esac
+QATIMEOUT_EOF
+  chmod 0755 "${SMOKE_STUB_DIR}/agy-qa-timeout"
+
+  cat <<'QARESUME_EOF' > "${SMOKE_STUB_DIR}/agy-qa-resume"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "models" ]]; then
+  cat <<'MODELS'
+gemini-4-neon-high            Gemini 4 Neon High
+gemini-pro-orchestrator-neon  Gemini Pro Orchestrator
+gemini-4-hydrogen-high        Gemini 4 Hydrogen High
+claude-sonnet-5-5-medium      Claude Sonnet 5.5 Medium
+MODELS
+  exit 0
+fi
+PROMPT_ARG=""
+prev_arg=""
+for arg in "$@"; do
+  if [[ "$prev_arg" == "-p" ]]; then
+    PROMPT_ARG="$arg"
+    break
+  fi
+  prev_arg="$arg"
+done
+case "${FACTORY_ROLE:-}" in
+  build)
+    echo "ERROR: factory-build must NOT run when resuming interrupted factory-qa!" >&2
+    exit 1
+    ;;
+  qa)
+    test "$(id -un)" = "factory-qa"
+    test -f tests/acceptance/wo001_resume_draft.sh
+    qa_prev_re='Previous QA output is at (/tmp/factory-retry-qa-[^[:space:]]+/qa\.prev\.log)\.'
+    if [[ ! "$PROMPT_ARG" =~ $qa_prev_re ]]; then
+      echo "ERROR: resumed QA prompt missing staged qa.prev.log path: ${PROMPT_ARG}" >&2
+      exit 1
+    fi
+    staged_qa_prev="${BASH_REMATCH[1]}"
+    test -r "$staged_qa_prev"
+    grep -qF "Simulated QA timeout" "$staged_qa_prev"
+    if printf 'x' >> "$staged_qa_prev" 2>/dev/null; then
+      echo "ERROR: factory-qa unexpectedly wrote to staged qa.prev.log!" >&2
+      exit 1
+    fi
+    git add tests/acceptance/wo001_resume_draft.sh
+    git commit -q -m "test(qa): commit resumed draft under multi-UID"
+    echo "VERDICT: PASS"
+    ;;
+  review)
+    test "$(id -un)" = "factory-review"
+    echo "VERDICT: APPROVE"
+    ;;
+  *)
+    echo "ERROR: unexpected role '${FACTORY_ROLE:-}' in agy-qa-resume" >&2
+    exit 1
+    ;;
+esac
+QARESUME_EOF
+  chmod 0755 "${SMOKE_STUB_DIR}/agy-qa-resume"
+
+  printf 'y\n' | AGY_BIN="${SMOKE_STUB_DIR}/agy" plan-wo.sh smoke-resume >/dev/null
+  if FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy-qa-timeout" run-wo.sh docs/work-orders/WO-002-smoke-resume.md >/dev/null 2>&1; then
+    echo "ERROR: expected simulated QA timeout to exit non-zero" >&2
+    exit 1
+  fi
+  test -f /workspace/.worktrees/.logs/wo-002-smoke-resume/stage.state
+  test "$(stat -c '%a' /workspace/.worktrees/.logs/wo-002-smoke-resume/stage.state)" = "600"
+  test "$(stat -c '%a' /workspace/.worktrees/.logs/wo-002-smoke-resume)" = "700"
+  grep -qxF "RESUME_STAGE=qa" /workspace/.worktrees/.logs/wo-002-smoke-resume/stage.state
+  test -f /workspace/.worktrees/wo-002-smoke-resume/tests/acceptance/wo001_resume_draft.sh
+
+  FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy-qa-resume" run-wo.sh docs/work-orders/WO-002-smoke-resume.md >/dev/null
+  test ! -e /workspace/.worktrees/.logs/wo-002-smoke-resume/stage.state
+  test -f /workspace/.worktrees/.logs/wo-002-smoke-resume/trailers.txt.hmac
+  if compgen -G "/tmp/factory-retry-qa-*" >/dev/null; then
+    echo "ERROR: /tmp/factory-retry-qa-* directory leaked after resumed QA run" >&2
+    exit 1
+  fi
+  FACTORY_ISOLATE_UID=1 clean-wo.sh --yes --delete-branch wo-002-smoke-resume >/dev/null
 )
 rm -rf "$SMOKE_STUB_DIR"
 

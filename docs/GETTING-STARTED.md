@@ -108,7 +108,7 @@ run-wo.sh docs/work-orders/WO-001-json-formatter.md
 3. **`[3/4] INDEPENDENT QA`** (`factory-qa` UID) — fresh-context black-box tests in `tests/acceptance/`, ending in `VERDICT: PASS` or `VERDICT: FAIL`.
 4. **`[4/4] INDEPENDENT REVIEW`** (`factory-review` UID, strictly read-only) — audits diff + `verify.log` + `qa.log`, ending in `VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`, or `VERDICT: BLOCK`.
 
-Retryable failures (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) automatically retry up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs into the next attempt. On full pass, `run-wo.sh` records `Base-Branch`, HMAC-signs `trailers.txt.hmac`, and fetches `feat/wo-001-json-formatter` back into `/workspace`.
+Retryable failures (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) automatically retry up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs into the next attempt. After a QA or Review timeout/crash (or if QA exits `PASS` with uncommitted `tests/acceptance/` files), `run-wo.sh` checkpoints passed stages in `.worktrees/.logs/<slug>/stage.state` so re-running `run-wo.sh` resumes directly at `[3/4] QA` (preserving in-scope drafts) or `[4/4] REVIEW` without re-running Build (pass `--fresh` to restart from Attempt 1). On full pass, `run-wo.sh` records `Base-Branch`, HMAC-signs `trailers.txt.hmac`, and fetches `feat/wo-001-json-formatter` back into `/workspace`.
 
 ### 3. Ship (`ship-wo.sh`)
 ```bash

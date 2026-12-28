@@ -92,6 +92,57 @@ LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
 TRAILERS_FILE="${LOG_DIR}/trailers.txt"
 TRAILERS_SIG_FILE="${TRAILERS_FILE}.hmac"
 RETRY_SENTINEL="${LOG_DIR}/.retryable"
+STAGE_STATE_FILE="${LOG_DIR}/stage.state"
+
+write_stage_state() {
+  local resume_stage="${1:-}"
+  local resume_reason="${2:-}"
+  local tmp_state
+  tmp_state="$(umask 077 && mktemp "${LOG_DIR}/stage.state.tmp.XXXXXX")"
+  cat <<EOF > "$tmp_state"
+STATE_VERSION=1
+BUILD_SHA=${BUILD_SHA:-}
+BUILD_ELAPSED=${BUILD_ELAPSED:-}
+VERIFY_PASSED_SHA=${VERIFY_PASSED_SHA:-}
+VERIFY_STATUS=${VERIFY_STATUS:-}
+VERIFY_ELAPSED=${VERIFY_ELAPSED:-}
+QA_PASSED_SHA=${QA_PASSED_SHA:-}
+QA_ELAPSED=${QA_ELAPSED:-}
+RESUME_STAGE=${resume_stage}
+RESUME_REASON=${resume_reason}
+EOF
+  chmod 0600 "$tmp_state"
+  mv -f "$tmp_state" "$STAGE_STATE_FILE"
+}
+
+load_stage_state() {
+  STATE_VERSION=""
+  STATE_BUILD_SHA=""
+  STATE_BUILD_ELAPSED=""
+  STATE_VERIFY_PASSED_SHA=""
+  STATE_VERIFY_STATUS=""
+  STATE_VERIFY_ELAPSED=""
+  STATE_QA_PASSED_SHA=""
+  STATE_QA_ELAPSED=""
+  STATE_RESUME_STAGE=""
+  STATE_RESUME_REASON=""
+  [[ -f "$STAGE_STATE_FILE" && ! -L "$STAGE_STATE_FILE" ]] || return 0
+  local key val
+  while IFS='=' read -r key val; do
+    case "$key" in
+      STATE_VERSION) STATE_VERSION="$val" ;;
+      BUILD_SHA) STATE_BUILD_SHA="$val" ;;
+      BUILD_ELAPSED) STATE_BUILD_ELAPSED="$val" ;;
+      VERIFY_PASSED_SHA) STATE_VERIFY_PASSED_SHA="$val" ;;
+      VERIFY_STATUS) STATE_VERIFY_STATUS="$val" ;;
+      VERIFY_ELAPSED) STATE_VERIFY_ELAPSED="$val" ;;
+      QA_PASSED_SHA) STATE_QA_PASSED_SHA="$val" ;;
+      QA_ELAPSED) STATE_QA_ELAPSED="$val" ;;
+      RESUME_STAGE) STATE_RESUME_STAGE="$val" ;;
+      RESUME_REASON) STATE_RESUME_REASON="$val" ;;
+    esac
+  done < "$STAGE_STATE_FILE"
+}
 
 factory_validate_models "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"
 
@@ -183,145 +234,289 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     echo "$ATTEMPTS" > "$ATTEMPT_FILE"
 
     PIPELINE_START="$(date +%s)"
-    PRE_BUILD_SHA="$(factory_guard_git rev-parse HEAD)"
+    BUILD_SHA=""
+    BUILD_ELAPSED=""
+    VERIFY_PASSED_SHA=""
+    VERIFY_STATUS=""
+    VERIFY_ELAPSED=""
+    QA_PASSED_SHA=""
+    QA_ELAPSED=""
+    QA_VERDICT=""
 
-    echo "=== [1/4] BUILD (Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${BUILD_MODEL}) ==="
-    T0="$(date +%s)"
-    PROTECTED_LIST="$(printf '%s, ' "${FACTORY_PROTECTED_PATHS[@]}")"
-    PROTECTED_LIST="${PROTECTED_LIST%, }"
-    BUILD_PROMPT="Consult ${WIKI_DIR}/index.md for relevant project context first, then follow ${FACTORY_HOME}/skills/factory-build/SKILL.md for ${WO_FILE}. Do not modify protected paths (${PROTECTED_LIST}). Do not ask follow-up questions."
-    if (( ATTEMPTS > 1 )); then
-      rm -f "${LOG_DIR}/build.prev.log" "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log"
-      if [[ -f "${LOG_DIR}/build.log" ]]; then
-        mv "${LOG_DIR}/build.log" "${LOG_DIR}/build.prev.log"
+    load_stage_state
+    START_STAGE="build"
+    CURRENT_HEAD="$(factory_guard_git rev-parse HEAD)"
+    if [[ "$STATE_VERSION" == "1" && "$STATE_RESUME_STAGE" == "review" ]]; then
+      if [[ -n "$STATE_QA_PASSED_SHA" && "$CURRENT_HEAD" == "$STATE_QA_PASSED_SHA" ]] \
+        && [[ -z "$(factory_guard_git status --porcelain -uall)" ]] \
+        && [[ -f "${LOG_DIR}/verify.log" && -f "${LOG_DIR}/qa.log" ]] \
+        && [[ "$(factory_extract_verdict "${LOG_DIR}/qa.log")" == "PASS" ]]; then
+        START_STAGE="review"
+      else
+        echo "WARNING: Ignoring invalidated review checkpoint in ${STAGE_STATE_FILE}; restarting from build." >&2
+        rm -f "$STAGE_STATE_FILE"
       fi
-      if [[ -f "${LOG_DIR}/verify.log" ]]; then
-        mv "${LOG_DIR}/verify.log" "${LOG_DIR}/verify.prev.log"
+    elif [[ "$STATE_VERSION" == "1" && "$STATE_RESUME_STAGE" == "qa" ]]; then
+      _qa_committed_outside=""
+      _qa_dirty_outside=""
+      if [[ -n "$STATE_BUILD_SHA" && "$STATE_VERIFY_PASSED_SHA" == "$STATE_BUILD_SHA" ]] \
+        && factory_guard_git merge-base --is-ancestor "$STATE_BUILD_SHA" HEAD 2>/dev/null; then
+        _qa_committed_outside="$(factory_guard_git diff --name-only "${STATE_BUILD_SHA}..HEAD" -- ':!tests/acceptance')"
+        _qa_dirty_outside="$(factory_guard_git status --porcelain -uall -- ':!tests/acceptance')"
+        if [[ -z "$_qa_committed_outside" && -z "$_qa_dirty_outside" && -f "${LOG_DIR}/verify.log" ]]; then
+          START_STAGE="qa"
+        fi
       fi
+      unset _qa_committed_outside _qa_dirty_outside
+      if [[ "$START_STAGE" != "qa" ]]; then
+        echo "WARNING: Ignoring invalidated QA checkpoint in ${STAGE_STATE_FILE}; restarting from build." >&2
+        rm -f "$STAGE_STATE_FILE"
+      fi
+    elif [[ -n "$STATE_RESUME_STAGE" ]]; then
+      echo "WARNING: Ignoring unknown checkpoint stage '${STATE_RESUME_STAGE}' in ${STAGE_STATE_FILE}; restarting from build." >&2
+      rm -f "$STAGE_STATE_FILE"
+    fi
+
+    if [[ "$START_STAGE" == "build" ]]; then
+      PRE_BUILD_PROTECTED_DIRTY="$(factory_guard_git status --porcelain -uall -- "${FACTORY_PROTECTED_PATHS[@]}")"
+      if [[ -n "$PRE_BUILD_PROTECTED_DIRTY" ]]; then
+        echo "ERROR: Worktree ${WORKTREE_DIR} already has uncommitted or untracked files under protected paths before /factory-build:" >&2
+        echo "$PRE_BUILD_PROTECTED_DIRTY" >&2
+        echo "Clean them inside the worktree (e.g. git -C ${WORKTREE_DIR} checkout -- <path> && git -C ${WORKTREE_DIR} clean -fd -- <path>) or re-run with --fresh." >&2
+        exit 1
+      fi
+
+      PRE_BUILD_SHA="$CURRENT_HEAD"
+
+      echo "=== [1/4] BUILD (Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${BUILD_MODEL}) ==="
+      T0="$(date +%s)"
+      PROTECTED_LIST="$(printf '%s, ' "${FACTORY_PROTECTED_PATHS[@]}")"
+      PROTECTED_LIST="${PROTECTED_LIST%, }"
+      BUILD_PROMPT="Consult ${WIKI_DIR}/index.md for relevant project context first, then follow ${FACTORY_HOME}/skills/factory-build/SKILL.md for ${WO_FILE}. Do not modify protected paths (${PROTECTED_LIST}). Do not ask follow-up questions."
+      if (( ATTEMPTS > 1 )); then
+        rm -f "${LOG_DIR}/build.prev.log" "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log"
+        if [[ -f "${LOG_DIR}/build.log" ]]; then
+          mv "${LOG_DIR}/build.log" "${LOG_DIR}/build.prev.log"
+        fi
+        if [[ -f "${LOG_DIR}/verify.log" ]]; then
+          mv "${LOG_DIR}/verify.log" "${LOG_DIR}/verify.prev.log"
+        fi
+        if [[ -f "${LOG_DIR}/qa.log" ]]; then
+          mv "${LOG_DIR}/qa.log" "${LOG_DIR}/qa.prev.log"
+        fi
+        if [[ -f "${LOG_DIR}/review.log" ]]; then
+          mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
+        fi
+
+        BUILD_PREV_READ_PATH="${LOG_DIR}/build.prev.log"
+        VERIFY_PREV_READ_PATH="${LOG_DIR}/verify.prev.log"
+        QA_PREV_READ_PATH="${LOG_DIR}/qa.prev.log"
+        REVIEW_PREV_READ_PATH="${LOG_DIR}/review.prev.log"
+        if factory_uid_isolation_enabled; then
+          STAGE_BUILD_RETRY_DIR="$(factory_stage_prepare_ro_dir build factory-retry-build "${LOG_DIR}/build.prev.log" "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log")"
+          if [[ -n "$STAGE_BUILD_RETRY_DIR" ]]; then
+            if [[ -f "${STAGE_BUILD_RETRY_DIR}/build.prev.log" ]]; then
+              BUILD_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/build.prev.log"
+            fi
+            if [[ -f "${STAGE_BUILD_RETRY_DIR}/verify.prev.log" ]]; then
+              VERIFY_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
+            fi
+            if [[ -f "${STAGE_BUILD_RETRY_DIR}/qa.prev.log" ]]; then
+              QA_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
+            fi
+            if [[ -f "${STAGE_BUILD_RETRY_DIR}/review.prev.log" ]]; then
+              REVIEW_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+            fi
+          fi
+        fi
+
+        EXTRA_CONTEXT=""
+        if [[ -f "${LOG_DIR}/qa.prev.log" ]]; then
+          EXTRA_CONTEXT+=" Previous QA output is at ${QA_PREV_READ_PATH}."
+        fi
+        if [[ -f "${LOG_DIR}/review.prev.log" ]]; then
+          EXTRA_CONTEXT+=" Previous Review output is at ${REVIEW_PREV_READ_PATH}."
+        fi
+        if [[ -z "$EXTRA_CONTEXT" && -f "${LOG_DIR}/verify.prev.log" ]]; then
+          EXTRA_CONTEXT=" Previous verify.sh sensor output is at ${VERIFY_PREV_READ_PATH}."
+        fi
+        if [[ -z "$EXTRA_CONTEXT" && -f "${LOG_DIR}/build.prev.log" ]]; then
+          EXTRA_CONTEXT=" Previous /factory-build output (including leftover uncommitted/untracked files) is at ${BUILD_PREV_READ_PATH}."
+        fi
+        if [[ -n "$EXTRA_CONTEXT" ]]; then
+          BUILD_PROMPT="${BUILD_PROMPT}${EXTRA_CONTEXT} Read the previous failure logs and resolve all reported defects."
+        fi
+      fi
+      GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
+      factory_run_role build "$BUILD_MODEL" "$BUILD_PROMPT" "${LOG_DIR}/build.log"
+      BUILD_ELAPSED="$(( $(date +%s) - T0 ))s"
+
+      factory_assert_stage_integrity . "$PRE_BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-build"
+      factory_assert_scope "$PRE_BUILD_SHA" "/factory-build" deny "${FACTORY_PROTECTED_PATHS[@]}"
+
+      BUILD_DIRTY="$(factory_guard_git status --porcelain -uall)"
+      if [[ -n "$BUILD_DIRTY" ]]; then
+        BUILD_PROTECTED_DIRTY="$(factory_guard_git status --porcelain -uall -- "${FACTORY_PROTECTED_PATHS[@]}")"
+        if [[ -n "$BUILD_PROTECTED_DIRTY" ]]; then
+          echo "BOUNDARY VIOLATION: /factory-build left uncommitted or untracked files under protected paths:" >&2
+          echo "$BUILD_PROTECTED_DIRTY" >&2
+          exit 1
+        fi
+        BUILD_STATUS_SHORT="$(factory_guard_git status --short -uall)"
+        {
+          echo ""
+          echo "=== BUILD FAILED (RETRYABLE): /factory-build left uncommitted or untracked files in allowed paths ==="
+          echo "$BUILD_STATUS_SHORT"
+          echo "Fix: stage/commit all intended changes (use 'git rm' / 'git mv' or 'git add -A -- <allowed-paths>' for deletions/refactors) or remove stray files so 'git status --short' is completely empty."
+        } | tee -a "${LOG_DIR}/build.log" >&2
+        : > "$RETRY_SENTINEL"
+        exit 1
+      fi
+
+      BUILD_SHA="$(factory_guard_git rev-parse HEAD)"
+      VERIFY_PASSED_SHA=""
+      QA_PASSED_SHA=""
+      write_stage_state "" ""
+
+      echo "=== [2/4] SENSOR (Deterministic ${VERIFY_CMD}) ==="
+      T0="$(date +%s)"
+      if bash -c "$VERIFY_CMD" | tee "${LOG_DIR}/verify.log"; then
+        VERIFY_ELAPSED="$(( $(date +%s) - T0 ))s"
+        VERIFY_STATUS="PASS (${VERIFY_ELAPSED})"
+        VERIFY_PASSED_SHA="$BUILD_SHA"
+        write_stage_state "qa" "qa_interrupted"
+      else
+        rm -f "$STAGE_STATE_FILE"
+        echo "SENSOR FAILED. Inspect ${LOG_DIR}/verify.log." >&2
+        : > "$RETRY_SENTINEL"
+        exit 1
+      fi
+    elif [[ "$START_STAGE" == "qa" ]]; then
+      echo "=== [1/4] BUILD (Skipped — reusing verified commit ${STATE_BUILD_SHA:0:7}) ==="
+      echo "=== [2/4] SENSOR (Skipped — already passed on ${STATE_BUILD_SHA:0:7}) ==="
+      rm -f "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log"
       if [[ -f "${LOG_DIR}/qa.log" ]]; then
         mv "${LOG_DIR}/qa.log" "${LOG_DIR}/qa.prev.log"
       fi
       if [[ -f "${LOG_DIR}/review.log" ]]; then
         mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
       fi
+      BUILD_SHA="$STATE_BUILD_SHA"
+      BUILD_ELAPSED="${STATE_BUILD_ELAPSED:-0s}"
+      VERIFY_PASSED_SHA="$STATE_VERIFY_PASSED_SHA"
+      VERIFY_STATUS="${STATE_VERIFY_STATUS:-PASS}"
+      VERIFY_ELAPSED="${STATE_VERIFY_ELAPSED:-0s}"
+    else
+      echo "=== [1/4] BUILD (Skipped — reusing verified commit ${STATE_BUILD_SHA:0:7}) ==="
+      echo "=== [2/4] SENSOR (Skipped — already passed on ${STATE_BUILD_SHA:0:7}) ==="
+      echo "=== [3/4] INDEPENDENT QA (Skipped — already passed on ${STATE_QA_PASSED_SHA:0:7}) ==="
+      rm -f "${LOG_DIR}/review.prev.log"
+      if [[ -f "${LOG_DIR}/review.log" ]]; then
+        mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
+      fi
+      BUILD_SHA="$STATE_BUILD_SHA"
+      BUILD_ELAPSED="${STATE_BUILD_ELAPSED:-0s}"
+      VERIFY_PASSED_SHA="$STATE_VERIFY_PASSED_SHA"
+      VERIFY_STATUS="${STATE_VERIFY_STATUS:-PASS}"
+      VERIFY_ELAPSED="${STATE_VERIFY_ELAPSED:-0s}"
+      QA_PASSED_SHA="$STATE_QA_PASSED_SHA"
+      QA_ELAPSED="${STATE_QA_ELAPSED:-0s}"
+      QA_VERDICT="PASS"
+    fi
 
-      BUILD_PREV_READ_PATH="${LOG_DIR}/build.prev.log"
-      VERIFY_PREV_READ_PATH="${LOG_DIR}/verify.prev.log"
+    if [[ "$START_STAGE" != "review" ]]; then
+      if [[ "$START_STAGE" == "qa" ]]; then
+        echo "=== [3/4] INDEPENDENT QA (Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${QA_MODEL}) ==="
+      else
+        echo "=== [3/4] INDEPENDENT QA (Model: ${QA_MODEL}) ==="
+      fi
+      T0="$(date +%s)"
+      QA_PROMPT="Follow ${FACTORY_HOME}/skills/factory-qa/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: PASS' or 'VERDICT: FAIL'."
+      QA_RETRY_FILES=()
+      if (( ATTEMPTS > 1 )) && [[ -f "${LOG_DIR}/review.prev.log" ]]; then
+        QA_RETRY_FILES+=("${LOG_DIR}/review.prev.log")
+      fi
+      if [[ "$START_STAGE" == "qa" && -f "${LOG_DIR}/qa.prev.log" ]]; then
+        QA_RETRY_FILES+=("${LOG_DIR}/qa.prev.log")
+      fi
+      QA_REVIEW_PREV_PATH="${LOG_DIR}/review.prev.log"
       QA_PREV_READ_PATH="${LOG_DIR}/qa.prev.log"
-      REVIEW_PREV_READ_PATH="${LOG_DIR}/review.prev.log"
-      if factory_uid_isolation_enabled; then
-        STAGE_BUILD_RETRY_DIR="$(factory_stage_prepare_ro_dir build factory-retry-build "${LOG_DIR}/build.prev.log" "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log")"
-        if [[ -n "$STAGE_BUILD_RETRY_DIR" ]]; then
-          if [[ -f "${STAGE_BUILD_RETRY_DIR}/build.prev.log" ]]; then
-            BUILD_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/build.prev.log"
+      if (( ${#QA_RETRY_FILES[@]} > 0 )) && factory_uid_isolation_enabled; then
+        STAGE_QA_RETRY_DIR="$(factory_stage_prepare_ro_dir qa factory-retry-qa "${QA_RETRY_FILES[@]}")"
+        if [[ -n "$STAGE_QA_RETRY_DIR" ]]; then
+          if [[ -f "${STAGE_QA_RETRY_DIR}/review.prev.log" ]]; then
+            QA_REVIEW_PREV_PATH="${STAGE_QA_RETRY_DIR}/review.prev.log"
           fi
-          if [[ -f "${STAGE_BUILD_RETRY_DIR}/verify.prev.log" ]]; then
-            VERIFY_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/verify.prev.log"
-          fi
-          if [[ -f "${STAGE_BUILD_RETRY_DIR}/qa.prev.log" ]]; then
-            QA_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/qa.prev.log"
-          fi
-          if [[ -f "${STAGE_BUILD_RETRY_DIR}/review.prev.log" ]]; then
-            REVIEW_PREV_READ_PATH="${STAGE_BUILD_RETRY_DIR}/review.prev.log"
+          if [[ -f "${STAGE_QA_RETRY_DIR}/qa.prev.log" ]]; then
+            QA_PREV_READ_PATH="${STAGE_QA_RETRY_DIR}/qa.prev.log"
           fi
         fi
       fi
+      if (( ATTEMPTS > 1 )) && [[ -f "${LOG_DIR}/review.prev.log" ]]; then
+        QA_PROMPT="${QA_PROMPT} Previous Review output is at ${QA_REVIEW_PREV_PATH}; address any QA or acceptance-test findings noted there."
+      fi
+      if [[ "$START_STAGE" == "qa" ]]; then
+        if [[ "$STATE_RESUME_REASON" == "qa_uncommitted" ]]; then
+          QA_PROMPT="${QA_PROMPT} Resuming after a previous QA run reported PASS but left uncommitted changes in tests/acceptance/."
+        else
+          QA_PROMPT="${QA_PROMPT} Resuming after a previous QA run was interrupted (e.g. timeout) with existing draft changes preserved in tests/acceptance/."
+        fi
+        if [[ -f "${LOG_DIR}/qa.prev.log" ]]; then
+          QA_PROMPT="${QA_PROMPT} Previous QA output is at ${QA_PREV_READ_PATH}."
+        fi
+        QA_PROMPT="${QA_PROMPT} Inspect existing files in tests/acceptance/, finish and run the acceptance tests, commit all intended changes under tests/acceptance/ if passing, or end with VERDICT: FAIL if application defects remain."
+      fi
 
-      EXTRA_CONTEXT=""
-      if [[ -f "${LOG_DIR}/qa.prev.log" ]]; then
-        EXTRA_CONTEXT+=" Previous QA output is at ${QA_PREV_READ_PATH}."
-      fi
-      if [[ -f "${LOG_DIR}/review.prev.log" ]]; then
-        EXTRA_CONTEXT+=" Previous Review output is at ${REVIEW_PREV_READ_PATH}."
-      fi
-      if [[ -z "$EXTRA_CONTEXT" && -f "${LOG_DIR}/verify.prev.log" ]]; then
-        EXTRA_CONTEXT=" Previous verify.sh sensor output is at ${VERIFY_PREV_READ_PATH}."
-      fi
-      if [[ -z "$EXTRA_CONTEXT" && -f "${LOG_DIR}/build.prev.log" ]]; then
-        EXTRA_CONTEXT=" Previous /factory-build output (including leftover uncommitted/untracked files) is at ${BUILD_PREV_READ_PATH}."
-      fi
-      if [[ -n "$EXTRA_CONTEXT" ]]; then
-        BUILD_PROMPT="${BUILD_PROMPT}${EXTRA_CONTEXT} Read the previous failure logs and resolve all reported defects."
-      fi
-    fi
-    GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
-    factory_run_role build "$BUILD_MODEL" "$BUILD_PROMPT" "${LOG_DIR}/build.log"
-    BUILD_ELAPSED="$(( $(date +%s) - T0 ))s"
+      write_stage_state "qa" "qa_interrupted"
+      GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
+      QA_RC=0
+      factory_run_role qa "$QA_MODEL" "$QA_PROMPT" "${LOG_DIR}/qa.log" || QA_RC=$?
+      QA_ELAPSED="$(( $(date +%s) - T0 ))s"
 
-    factory_assert_stage_integrity . "$PRE_BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-build"
-    factory_assert_scope "$PRE_BUILD_SHA" "/factory-build" deny "${FACTORY_PROTECTED_PATHS[@]}"
-
-    BUILD_DIRTY="$(factory_guard_git status --porcelain -uall)"
-    if [[ -n "$BUILD_DIRTY" ]]; then
-      BUILD_PROTECTED_DIRTY="$(factory_guard_git status --porcelain -uall -- "${FACTORY_PROTECTED_PATHS[@]}")"
-      if [[ -n "$BUILD_PROTECTED_DIRTY" ]]; then
-        echo "BOUNDARY VIOLATION: /factory-build left uncommitted or untracked files under protected paths:" >&2
-        echo "$BUILD_PROTECTED_DIRTY" >&2
+      if ! factory_assert_stage_integrity . "$BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-qa" \
+        || ! factory_assert_scope "$BUILD_SHA" "/factory-qa" allow tests/acceptance; then
+        factory_guard_git reset --hard --quiet "$BUILD_SHA" 2>/dev/null || true
+        factory_guard_git clean -fd --quiet 2>/dev/null || true
+        rm -f "$STAGE_STATE_FILE"
         exit 1
       fi
-      BUILD_STATUS_SHORT="$(factory_guard_git status --short -uall)"
-      {
-        echo ""
-        echo "=== BUILD FAILED (RETRYABLE): /factory-build left uncommitted or untracked files in allowed paths ==="
-        echo "$BUILD_STATUS_SHORT"
-        echo "Fix: stage/commit all intended changes (use 'git rm' / 'git mv' or 'git add -A -- <allowed-paths>' for deletions/refactors) or remove stray files so 'git status --short' is completely empty."
-      } | tee -a "${LOG_DIR}/build.log" >&2
-      : > "$RETRY_SENTINEL"
-      exit 1
-    fi
 
-    BUILD_SHA="$(factory_guard_git rev-parse HEAD)"
+      if (( QA_RC != 0 )); then
+        write_stage_state "qa" "qa_interrupted"
+        echo "QA stage interrupted (exit ${QA_RC}). In-scope drafts in tests/acceptance/ were preserved; re-run 'run-wo.sh ${WO_FILE}' to resume at [3/4] QA (or pass --fresh to restart from [1/4] BUILD)." >&2
+        exit "$QA_RC"
+      fi
 
-    echo "=== [2/4] SENSOR (Deterministic ${VERIFY_CMD}) ==="
-    T0="$(date +%s)"
-    if bash -c "$VERIFY_CMD" | tee "${LOG_DIR}/verify.log"; then
-      VERIFY_ELAPSED="$(( $(date +%s) - T0 ))s"
-      VERIFY_STATUS="PASS (${VERIFY_ELAPSED})"
-    else
-      echo "SENSOR FAILED. Inspect ${LOG_DIR}/verify.log." >&2
-      : > "$RETRY_SENTINEL"
-      exit 1
-    fi
-
-    echo "=== [3/4] INDEPENDENT QA (Model: ${QA_MODEL}) ==="
-    T0="$(date +%s)"
-    QA_PROMPT="Follow ${FACTORY_HOME}/skills/factory-qa/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: PASS' or 'VERDICT: FAIL'."
-    if (( ATTEMPTS > 1 )) && [[ -f "${LOG_DIR}/review.prev.log" ]]; then
-      QA_REVIEW_PREV_PATH="${LOG_DIR}/review.prev.log"
-      if factory_uid_isolation_enabled; then
-        STAGE_QA_RETRY_DIR="$(factory_stage_prepare_ro_dir qa factory-retry-qa "${LOG_DIR}/review.prev.log")"
-        if [[ -n "$STAGE_QA_RETRY_DIR" ]]; then
-          QA_REVIEW_PREV_PATH="${STAGE_QA_RETRY_DIR}/review.prev.log"
+      QA_VERDICT="$(factory_extract_verdict "${LOG_DIR}/qa.log")"
+      if [[ "$QA_VERDICT" != "PASS" ]]; then
+        factory_guard_git reset --hard --quiet "$BUILD_SHA" 2>/dev/null || true
+        factory_guard_git clean -fd --quiet -- tests/acceptance 2>/dev/null || true
+        rm -f "$STAGE_STATE_FILE"
+        echo "QA did not pass (got: '${QA_VERDICT:-NONE}'). Inspect ${LOG_DIR}/qa.log." >&2
+        if [[ "$QA_VERDICT" == "FAIL" ]]; then
+          : > "$RETRY_SENTINEL"
         fi
+        exit 1
       fi
-      QA_PROMPT="${QA_PROMPT} Previous Review output is at ${QA_REVIEW_PREV_PATH}; address any QA or acceptance-test findings noted there."
-    fi
-    GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
-    factory_run_role qa "$QA_MODEL" "$QA_PROMPT" "${LOG_DIR}/qa.log"
-    QA_ELAPSED="$(( $(date +%s) - T0 ))s"
 
-    factory_assert_stage_integrity . "$BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-qa"
-    factory_assert_scope "$BUILD_SHA" "/factory-qa" allow tests/acceptance
-
-    QA_VERDICT="$(factory_extract_verdict "${LOG_DIR}/qa.log")"
-    if [[ "$QA_VERDICT" != "PASS" ]]; then
-      factory_guard_git reset --hard --quiet "$BUILD_SHA" 2>/dev/null || true
-      factory_guard_git clean -fd --quiet -- tests/acceptance 2>/dev/null || true
-      echo "QA did not pass (got: '${QA_VERDICT:-NONE}'). Inspect ${LOG_DIR}/qa.log." >&2
-      if [[ "$QA_VERDICT" == "FAIL" ]]; then
-        : > "$RETRY_SENTINEL"
+      QA_UNCOMMITTED="$(factory_guard_git status --porcelain)"
+      if [[ -n "$QA_UNCOMMITTED" ]]; then
+        write_stage_state "qa" "qa_uncommitted"
+        echo "ERROR: /factory-qa passed but left uncommitted files in tests/acceptance/:" >&2
+        echo "$QA_UNCOMMITTED" >&2
+        echo "Drafts were preserved; re-run 'run-wo.sh ${WO_FILE}' to resume at [3/4] QA and commit them (or pass --fresh to restart from [1/4] BUILD)." >&2
+        exit 1
       fi
-      exit 1
+
+      QA_PASSED_SHA="$(factory_guard_git rev-parse HEAD)"
+      write_stage_state "review" "review_interrupted"
     fi
 
-    QA_UNCOMMITTED="$(factory_guard_git status --porcelain)"
-    if [[ -n "$QA_UNCOMMITTED" ]]; then
-      echo "ERROR: /factory-qa passed but left uncommitted files in tests/acceptance/:" >&2
-      echo "$QA_UNCOMMITTED" >&2
-      exit 1
+    if [[ "$START_STAGE" == "review" ]]; then
+      echo "=== [4/4] INDEPENDENT REVIEW (Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${REVIEW_MODEL}) ==="
+    else
+      echo "=== [4/4] INDEPENDENT REVIEW (Model: ${REVIEW_MODEL}) ==="
     fi
-
-    echo "=== [4/4] INDEPENDENT REVIEW (Model: ${REVIEW_MODEL}) ==="
     PRE_REVIEW_SHA="$(factory_guard_git rev-parse HEAD)"
     T0="$(date +%s)"
     REVIEW_VERIFY_LOG_PATH="${LOG_DIR}/verify.log"
@@ -350,17 +545,29 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     fi
     REVIEW_PROMPT="${REVIEW_PROMPT} Your final line must be exactly 'VERDICT: APPROVE', 'VERDICT: REQUEST CHANGES', or 'VERDICT: BLOCK'."
 
+    write_stage_state "review" "review_interrupted"
     GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
+    REVIEW_RC=0
     factory_run_role review "$REVIEW_MODEL" \
       "$REVIEW_PROMPT" \
-      "${LOG_DIR}/review.log"
+      "${LOG_DIR}/review.log" || REVIEW_RC=$?
     REVIEW_ELAPSED="$(( $(date +%s) - T0 ))s"
 
-    factory_assert_stage_integrity . "$PRE_REVIEW_SHA" "$GIT_CFG_BEFORE" "/factory-review"
-    factory_assert_scope "$PRE_REVIEW_SHA" "/factory-review" readonly
+    if ! factory_assert_stage_integrity . "$PRE_REVIEW_SHA" "$GIT_CFG_BEFORE" "/factory-review" \
+      || ! factory_assert_scope "$PRE_REVIEW_SHA" "/factory-review" readonly; then
+      rm -f "$STAGE_STATE_FILE"
+      exit 1
+    fi
+
+    if (( REVIEW_RC != 0 )); then
+      write_stage_state "review" "review_interrupted"
+      echo "Review stage interrupted (exit ${REVIEW_RC}). Re-run 'run-wo.sh ${WO_FILE}' to resume at [4/4] REVIEW (or pass --fresh to restart from [1/4] BUILD)." >&2
+      exit "$REVIEW_RC"
+    fi
 
     REVIEW_VERDICT="$(factory_extract_verdict "${LOG_DIR}/review.log")"
     if [[ "$REVIEW_VERDICT" != "APPROVE" ]]; then
+      rm -f "$STAGE_STATE_FILE"
       echo "Review did not approve (got: '${REVIEW_VERDICT:-NONE}'). Inspect ${LOG_DIR}/review.log." >&2
       if [[ "$REVIEW_VERDICT" == "REQUEST CHANGES" ]]; then
         : > "$RETRY_SENTINEL"
@@ -390,6 +597,7 @@ Factory-Timestamp: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 EOF
     } > "$TRAILERS_FILE"
     factory_sign_file_hmac "$TRAILERS_FILE" "$TRAILERS_SIG_FILE"
+    rm -f "$STAGE_STATE_FILE"
   )
   ATTEMPT_RC=$?
   set -e

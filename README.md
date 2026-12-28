@@ -78,7 +78,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
    ```bash
    run-wo.sh docs/work-orders/WO-001-csv-export.md
    ```
-   By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. Override per run with `--max-attempts N` (e.g. `run-wo.sh --max-attempts 1 ...`), or pass `--fresh` to wipe any stale worktree and logs for that Work Order and restart cleanly from Attempt 1.
+   By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. It also checkpoints passed stages in `.worktrees/.logs/<slug>/stage.state`: after a QA or Review timeout/crash (or uncommitted-QA exit), re-running `run-wo.sh` automatically resumes at `[3/4] QA` or `[4/4] REVIEW` without re-running already-passed stages (preserving in-scope `tests/acceptance/` drafts for QA). Override retry limits with `--max-attempts N` (e.g. `run-wo.sh --max-attempts 1 ...`), or pass `--fresh` to wipe the worktree, checkpoint, and logs and restart cleanly from Attempt 1.
 4. **Ship locally and pull onto your host:**
    ```bash
    ship-wo.sh docs/work-orders/WO-001-csv-export.md
