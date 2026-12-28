@@ -59,6 +59,10 @@ command -v setup-container.sh >/dev/null
 setup-container.sh --help >/dev/null
 command -v sync-from-host.sh >/dev/null
 sync-from-host.sh --help >/dev/null
+command -v export-outbox.sh >/dev/null
+export-outbox.sh --help >/dev/null
+command -v seed-wiki.sh >/dev/null
+seed-wiki.sh --help >/dev/null
 command -v run-wo.sh >/dev/null
 command -v clean-wo.sh >/dev/null
 clean-wo.sh --help >/dev/null
@@ -361,6 +365,11 @@ CRASH_EOF
   test ! -d /workspace/.worktrees/wo-001-smoke-uid
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" lint-wiki.sh >/dev/null
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" lint-wiki.sh --fix >/dev/null
+  git -C /workspace checkout -- docs/wiki
+  FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" seed-wiki.sh >/dev/null
+  git -C /workspace checkout -- docs/wiki
+  export-outbox.sh --name smoke-export >/dev/null
+  test -f /outbox/smoke-export.bundle
 
   # Multi-UID QA timeout & resume regression check
   cat <<'QATIMEOUT_EOF' > "${SMOKE_STUB_DIR}/agy-qa-timeout"

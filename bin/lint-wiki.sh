@@ -52,6 +52,7 @@ if [[ "$FIX_MODE" == true ]]; then
   echo ""
   echo "Inspect with 'git diff ${WIKI_DIR}', then commit manually if happy:"
   echo "  git add ${WIKI_DIR} && git commit -m 'chore(wiki): lint and cross-link'"
+  echo "  export-outbox.sh --name wiki-lint"
 else
   PRE_LINT_SHA="$(factory_guard_git rev-parse HEAD)"
   PRE_LINT_STATUS="$(factory_guard_git status --porcelain)"

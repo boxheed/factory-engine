@@ -97,7 +97,14 @@ if [[ -z "$REPO_ROOT" ]]; then
   echo "=== Container setup check failed (${FAILURES} issue(s) found) ===" >&2
   exit 1
 fi
-ok "Git workspace: ${REPO_ROOT}"
+CURRENT_WS_BRANCH="$(factory_guard_git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")"
+ok "Git workspace: ${REPO_ROOT} (branch: ${CURRENT_WS_BRANCH})"
+if [[ -d /repo ]]; then
+  host_repo_branch="$(GIT_OPTIONAL_LOCKS=0 "$_FACTORY_GIT_BIN" -C /repo -c safe.directory='*' symbolic-ref --short HEAD 2>/dev/null || true)"
+  if [[ -n "$host_repo_branch" && "$CURRENT_WS_BRANCH" != "HEAD" && "$host_repo_branch" != "$CURRENT_WS_BRANCH" ]]; then
+    warn "Host /repo is on branch '${host_repo_branch}', while /workspace is on '${CURRENT_WS_BRANCH}' (run 'git checkout ${host_repo_branch}' or 'sync-from-host.sh ${host_repo_branch}')."
+  fi
+fi
 
 echo ""
 echo "=== [2/5] Ring-0 & Isolation Status ==="
@@ -107,6 +114,13 @@ if [[ -d "$FACTORY_HOME" ]]; then
   else
     ok "${FACTORY_HOME} is mounted read-only"
   fi
+else
+  fail_check "FACTORY_HOME '${FACTORY_HOME}' not found (check .devcontainer mounts)"
+fi
+if [[ -f "${REPO_ROOT}/.devcontainer/devcontainer.json" ]] \
+  && ! grep -qF '/opt/factory' "${REPO_ROOT}/.devcontainer/devcontainer.json" \
+  && [[ ! -f "${REPO_ROOT}/.devcontainer/factory/devcontainer.json" ]]; then
+  warn ".devcontainer/devcontainer.json is not wired for factory-engine (and no .devcontainer/factory/devcontainer.json found)"
 fi
 if [[ -d /repo ]]; then
   if [[ -w /repo ]]; then
@@ -293,22 +307,73 @@ if [[ "$VERIFY_CMD" == "./scripts/verify.sh" && -f "${REPO_ROOT}/scripts/verify.
   fi
 fi
 
+MISSING_AGENTS_ANCHORS=()
 if [[ -f "${REPO_ROOT}/AGENTS.md" ]]; then
   ok "AGENTS.md exists"
   if grep -qF '# Replace with your' "${REPO_ROOT}/AGENTS.md"; then
+    NEEDS_ONBOARD=true
+  fi
+  if ! grep -qF "$VERIFY_CMD" "${REPO_ROOT}/AGENTS.md" && ! grep -qF 'scripts/verify.sh' "${REPO_ROOT}/AGENTS.md"; then
+    MISSING_AGENTS_ANCHORS+=("${VERIFY_CMD}")
+  fi
+  if ! grep -qF 'tests/acceptance' "${REPO_ROOT}/AGENTS.md"; then
+    MISSING_AGENTS_ANCHORS+=("tests/acceptance/")
+  fi
+  if ! grep -qF 'docs/work-orders' "${REPO_ROOT}/AGENTS.md"; then
+    MISSING_AGENTS_ANCHORS+=("docs/work-orders/")
+  fi
+  if [[ "$WIKI_DIR" != /* && -d "${REPO_ROOT}/${WIKI_DIR}" ]] && ! grep -qF "$WIKI_DIR" "${REPO_ROOT}/AGENTS.md"; then
+    MISSING_AGENTS_ANCHORS+=("${WIKI_DIR}/")
+  fi
+  if (( ${#MISSING_AGENTS_ANCHORS[@]} > 0 )); then
+    missing_list="$(printf '%s, ' "${MISSING_AGENTS_ANCHORS[@]}")"
+    missing_list="${missing_list%, }"
+    warn "AGENTS.md is missing factory-engine contract references: ${missing_list}"
     NEEDS_ONBOARD=true
   fi
 else
   fail_check "Missing AGENTS.md"
 fi
 
+NEEDS_WIKI_SEED=false
+if [[ "$WIKI_DIR" != /* && -d "${REPO_ROOT}/${WIKI_DIR}" && -f "${REPO_ROOT}/${WIKI_DIR}/index.md" ]]; then
+  wiki_nonempty="$(awk 'NF > 0 { n++ } END { print n + 0 }' "${REPO_ROOT}/${WIKI_DIR}/index.md")"
+  if grep -qF 'Initial project scaffold' "${REPO_ROOT}/${WIKI_DIR}/index.md" || (( wiki_nonempty <= 6 )); then
+    repo_commit_count="$(factory_guard_git -C "$REPO_ROOT" rev-list --count HEAD 2>/dev/null || echo 0)"
+    has_brownfield_content=false
+    if (( repo_commit_count > 1 )); then
+      has_brownfield_content=true
+    else
+      for manifest in package.json pyproject.toml requirements.txt setup.py go.mod Cargo.toml pom.xml build.gradle build.gradle.kts; do
+        if [[ -f "${REPO_ROOT}/${manifest}" ]]; then
+          has_brownfield_content=true
+          break
+        fi
+      done
+    fi
+    if [[ "$has_brownfield_content" == false && -d "${REPO_ROOT}/src" ]]; then
+      if [[ -n "$(find "${REPO_ROOT}/src" -mindepth 1 -maxdepth 2 -type f -print -quit 2>/dev/null || true)" ]]; then
+        has_brownfield_content=true
+      fi
+    fi
+    if [[ "$has_brownfield_content" == true ]]; then
+      NEEDS_WIKI_SEED=true
+    fi
+  fi
+fi
+
+MADE_COMMIT=false
 if [[ "$CHECK_ONLY" == false && "$NEEDS_ONBOARD" == true && -n "$available" ]]; then
   run_onboard=false
   if [[ "$ONBOARD_FORCE" == true ]]; then
     run_onboard=true
   else
     onboard_reply=""
-    printf 'AGENTS.md or scripts/verify.sh still uses starter placeholders. Launch interactive %s (/factory-onboard) to configure them now? [y/N] ' "$AGY_BIN"
+    if (( ${#MISSING_AGENTS_ANCHORS[@]} > 0 )); then
+      printf 'AGENTS.md is missing factory-engine contract sections. Launch interactive %s (/factory-onboard) to reconcile it now? [y/N] ' "$AGY_BIN"
+    else
+      printf 'AGENTS.md or scripts/verify.sh still uses starter placeholders. Launch interactive %s (/factory-onboard) to configure them now? [y/N] ' "$AGY_BIN"
+    fi
     IFS= read -r onboard_reply || true
     if [[ "$onboard_reply" =~ ^[Yy]$ ]]; then
       run_onboard=true
@@ -340,11 +405,50 @@ if [[ "$CHECK_ONLY" == false && "$NEEDS_ONBOARD" == true && -n "$available" ]]; 
           "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" add --chmod=+x scripts/verify.sh
         fi
         "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" commit -m "chore(factory): configure AGENTS.md and verify.sh"
+        MADE_COMMIT=true
         ok "Committed onboarding updates"
       else
         warn "Left onboarding changes uncommitted (review and commit before running run-wo.sh)."
       fi
     fi
+  fi
+fi
+
+if [[ "$CHECK_ONLY" == false && "$NEEDS_WIKI_SEED" == true && -n "$available" && -x "${SCRIPT_DIR}/seed-wiki.sh" ]] \
+  && [[ -z "$(factory_guard_git -C "$REPO_ROOT" status --porcelain 2>/dev/null || true)" ]]; then
+  wiki_reply=""
+  printf 'Repository appears brownfield with a minimal wiki stub in %s. Run seed-wiki.sh now to populate it? [y/N] ' "$WIKI_DIR"
+  IFS= read -r wiki_reply || true
+  if [[ "$wiki_reply" =~ ^[Yy]$ ]]; then
+    (
+      cd "$REPO_ROOT"
+      "${SCRIPT_DIR}/seed-wiki.sh"
+    )
+    if [[ -n "$(factory_guard_git -C "$REPO_ROOT" status --porcelain -- "$WIKI_DIR" 2>/dev/null || true)" ]]; then
+      wiki_commit_reply=""
+      printf 'Commit seeded wiki updates in %s to current branch? [y/N] ' "$WIKI_DIR"
+      IFS= read -r wiki_commit_reply || true
+      if [[ "$wiki_commit_reply" =~ ^[Yy]$ ]]; then
+        "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" add "$WIKI_DIR"
+        "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" commit -m "docs(wiki): seed project knowledge base"
+        MADE_COMMIT=true
+        ok "Committed seeded wiki updates"
+      else
+        warn "Left seeded wiki changes uncommitted in ${WIKI_DIR}."
+      fi
+    fi
+  fi
+fi
+
+if [[ "$CHECK_ONLY" == false && "$MADE_COMMIT" == true && -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" && -x "${SCRIPT_DIR}/export-outbox.sh" ]]; then
+  export_reply=""
+  printf 'Export onboarding commit(s) to %s/onboard.bundle for host pull? [Y/n] ' "$FACTORY_OUTBOX_DIR"
+  IFS= read -r export_reply || true
+  if [[ ! "$export_reply" =~ ^[Nn]$ ]]; then
+    (
+      cd "$REPO_ROOT"
+      "${SCRIPT_DIR}/export-outbox.sh" --name onboard
+    )
   fi
 fi
 

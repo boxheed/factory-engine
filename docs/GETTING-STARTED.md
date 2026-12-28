@@ -2,7 +2,9 @@
 
 This guide walks you from zero to your first shipped Work Order in a sibling project container, including automatic Git identity propagation, persistent `agy` authentication across rebuilds, smart onboarding, and pulling verified bundles onto your host.
 
-> **Tip:** Prefer a concrete, copy-paste worked example with sample prompts and outputs? Follow **[WALKTHROUGH.md](WALKTHROUGH.md)** (`my-json-cli`).
+> **Choose the right starting guide:**
+> - **Brand-new project (worked example):** [WALKTHROUGH.md](WALKTHROUGH.md) (`my-json-cli`)
+> - **Existing (brownfield) repository:** [BROWNFIELD.md](BROWNFIELD.md) (side-by-side devcontainer, `AGENTS.md` reconciliation, wiki seeding, and `export-outbox.sh`)
 
 ---
 
@@ -24,30 +26,28 @@ This guide walks you from zero to your first shipped Work Order in a sibling pro
 
 ## Step 1: Bootstrap or Onboard a Sibling Project (Host)
 
-From the parent directory holding `factory-engine` (in Git Bash on Windows, or your host shell):
+| Scenario | Recommended Command | Guide |
+| :--- | :--- | :--- |
+| **Greenfield** (new repo with stack preset) | `./factory-engine/bin/init-project.sh --stack node my-app` | [WALKTHROUGH.md](WALKTHROUGH.md) |
+| **Greenfield** (blank project, configure interactively) | `./factory-engine/bin/init-project.sh --no-java --no-python my-app` | Below |
+| **Brownfield** (existing repo, auto-detect stack) | `./factory-engine/bin/init-project.sh existing-app` | [BROWNFIELD.md](BROWNFIELD.md) |
 
-- **Brand-new project with a stack preset** (`node`, `python`, `java`, `go`, `rust`, or `bash`):
-  ```bash
-  ./factory-engine/bin/init-project.sh --stack node my-app
-  ```
-- **Existing repository (`--stack auto`, the default):**
-  ```bash
-  ./factory-engine/bin/init-project.sh existing-app
-  ```
-  `--stack auto` detects manifests (`package.json`, `pyproject.toml`/`requirements.txt`/`setup.py`, `build.gradle*`/`gradlew`/`pom.xml`, `go.mod`, `Cargo.toml`), tunes `INSTALL_JAVA` / `INSTALL_PYTHON` / `INSTALL_GO` / `INSTALL_RUST` in `.devcontainer/devcontainer.json`, pre-fills `AGENTS.md` run/acceptance commands, and generates a starter `scripts/verify.sh` that exits `0` cleanly even before `src/` has files.
-- **Minimal blank project to configure interactively later:**
-  ```bash
-  ./factory-engine/bin/init-project.sh --no-java --no-python my-app
-  ```
+Run from the parent directory holding `factory-engine` (in Git Bash on Windows, or your host shell). `--stack auto` (the default) detects manifests (`package.json`, `pyproject.toml`/`requirements.txt`/`setup.py`, `build.gradle*`/`gradlew`/`pom.xml`, `go.mod`, `Cargo.toml`), tunes toolchain build args, pre-fills `AGENTS.md` commands for new repos, and generates a starter `scripts/verify.sh` that exits `0` cleanly even before `src/` has files.
 
-Useful flags: `--go` / `--no-go` and `--rust` / `--no-rust` toggle Go and Rust explicitly (useful for polyglot repos), `--no-wiki` skips `docs/wiki/`, `--no-commit` leaves changes unstaged for inspection, and `--branch <name>` sets the initial branch (default `main`).
+### Useful `init-project.sh` flags
+- `--devcontainer <side-by-side|replace|keep>` — handling for an existing non-factory `.devcontainer/devcontainer.json` (`side-by-side` is default, writing `.devcontainer/factory/devcontainer.json`; `replace` backs up to `.pre-factory.bak`; `keep` warns only).
+- `--branch <name>` — sets the initial branch for new repos (default `main`) and pins `DEFAULT_BRANCH` in `containerEnv`.
+- `--go` / `--no-go`, `--rust` / `--no-rust`, `--no-java`, `--no-python` — toggle container toolchains explicitly (useful for polyglot repos).
+- `--no-wiki` — skips scaffolding `docs/wiki/`.
+- `--no-commit` — leaves generated files unstaged for inspection.
 
 What `init-project.sh` sets up non-destructively:
-- `.devcontainer/devcontainer.json` (mounts `/repo:ro`, `/opt/factory:ro`, `<project>-outbox`, and shared `factory-agy-cli` / `factory-agy-config` auth volumes)
-- `AGENTS.md`, `docs/work-orders/TEMPLATE.md`, `docs/adrs/`, `docs/wiki/{index.md,log.md}`, `src/`
+- `.devcontainer/devcontainer.json` (or `.devcontainer/factory/devcontainer.json` in `side-by-side` mode), mounting `/repo:ro`, `/opt/factory:ro`, `<project>-outbox`, and shared `factory-agy-cli` / `factory-agy-config` auth volumes
+- `AGENTS.md` (existing files are preserved untouched with an `[ACTION NEEDED]` summary of missing contract references for `/factory-onboard`)
+- `docs/work-orders/TEMPLATE.md`, `docs/adrs/`, `docs/wiki/{index.md,log.md}`, `src/`
 - `scripts/verify.sh` and `tests/acceptance/smoke.sh` (staged with Git executable mode `100755`)
 - `.gitignore` (ensuring `.worktrees/` is ignored) and `.gitattributes` (enforcing LF endings)
-- Local `user.name` / `user.email` seeded from your host Git config, committed on `main` for new repos
+- Local `user.name` / `user.email` seeded from your host Git config; auto-committed on your chosen branch for **new** repos, or left unstaged for review/commit on **existing** repos
 
 ---
 
@@ -56,6 +56,8 @@ What `init-project.sh` sets up non-destructively:
 Open **your project folder** (`my-app`, not `factory-engine`) in VS Code and run:
 
 > **Dev Containers: Rebuild and Reopen in Container**
+
+If you onboarded a brownfield repo with `--devcontainer side-by-side`, VS Code will prompt for which config to use — select **`AI Software Factory (<project>)`**.
 
 On container start, `postStartCommand` runs `/opt/factory/bin/setup-workspace.sh /repo /workspace`, which clones `/repo:ro` into the Linux `/workspace` Docker volume, configures `core.hooksPath=/opt/factory/githooks`, and propagates your repo-local Git identity into `/workspace`.
 
@@ -77,10 +79,12 @@ setup-container.sh
    - If not yet signed in, prompts to launch `agy` interactively (or set `GEMINI_API_KEY`).
    - Your OAuth session is stored in the shared `factory-agy-cli` and `factory-agy-config` Docker volumes, so **rebuilding the container or opening another sibling project reuses the same login automatically**.
    - Validates `PLAN_MODEL`, `BUILD_MODEL`, `QA_MODEL`, `REVIEW_MODEL`, and `WIKI_MODEL` against `agy models`, offering replacements and saving overrides to `~/.bashrc` if needed.
-5. **Project contract & optional `/factory-onboard`:**
-   - Verifies `docs/work-orders/TEMPLATE.md`, executable `scripts/verify.sh`, `tests/acceptance/`, `.gitignore`, and `AGENTS.md`.
-   - If `AGENTS.md` still has `# Replace with your` placeholders or `scripts/verify.sh` is still the generic stub, prompts to launch interactive `agy` (`$PLAN_MODEL`) and run `/factory-onboard` (you can also invoke this directly anytime with `setup-container.sh --onboard`).
+5. **Project contract, brownfield `/factory-onboard`, wiki seeding & outbox export:**
+   - Verifies `docs/work-orders/TEMPLATE.md`, executable `scripts/verify.sh`, `tests/acceptance/`, `.gitignore`, and `AGENTS.md` (including required contract references such as `scripts/verify.sh`, `tests/acceptance/`, `docs/work-orders/`, and `docs/wiki/`).
+   - If `AGENTS.md` still has `# Replace with your` placeholders, is missing factory-engine contract sections (common on brownfield repos), or `scripts/verify.sh` is still the generic stub, prompts to launch interactive `agy` (`$PLAN_MODEL`) and run `/factory-onboard` (you can also invoke this directly anytime with `setup-container.sh --onboard`).
    - Inside `agy`, run `/factory-onboard`, answer its 2–3 questions, exit `agy`, and confirm **`y`** when `setup-container.sh` shows the diff and offers to commit.
+   - For brownfield repos whose `docs/wiki/index.md` is still the minimal stub, `setup-container.sh` optionally offers to run `seed-wiki.sh` (under `FACTORY_ROLE=wiki`, read-only outside `docs/wiki/`).
+   - After committing onboarding or wiki seeding inside `/workspace`, `setup-container.sh` offers to export `/outbox/onboard.bundle` via `export-outbox.sh --name onboard` so you can pull those commits back to the host with `../factory-engine/bin/pull-outbox.sh onboard`.
 
 To run a non-interactive pre-flight check later (e.g., after container rebuilds), use:
 
@@ -138,6 +142,8 @@ Run from your project's root directory on the host (Git Bash on Windows, or macO
 
 - **Upkeep commands inside the container:**
   - `sync-from-host.sh` — fast-forwards your current `/workspace` branch from new host commits.
+  - `seed-wiki.sh [focus-path ...]` — seeds or enriches `$WIKI_DIR` from an existing brownfield codebase under `FACTORY_ROLE=wiki` (leaves edits unstaged for review).
+  - `export-outbox.sh [--name <slug>] [--branch <name>]` — bundles non-Work-Order commits (onboarding, wiki seed, wiki lint) to `/outbox` for `pull-outbox.sh`.
   - `clean-wo.sh --list` / `clean-wo.sh [--delete-branch] <wo-file-or-slug>` — inspects or safely removes stalled/abandoned Work Order clones, logs (normalizing stage-owned permissions), and optional unmerged `feat/<slug>` branches.
   - `run-wo.sh --fresh <wo>` — clears any stale worktree and logs for a Work Order and restarts from Attempt 1.
   - `lint-wiki.sh` / `lint-wiki.sh --fix` — read-only wiki drift check or safe link/index cleanup.

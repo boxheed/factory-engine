@@ -2,13 +2,14 @@
 # Scaffold or onboard a sibling consumer repository for factory-engine.
 # Designed to run on the host (Git Bash on Windows, macOS, or Linux) without jq.
 #
-# Usage: init-project.sh [--stack <auto|node|python|java|go|rust|bash>] [--no-java] [--no-python] [--go|--no-go] [--rust|--no-rust] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
+# Usage: init-project.sh [--stack <auto|node|python|java|go|rust|bash>] [--devcontainer <side-by-side|replace|keep>] [--no-java] [--no-python] [--go|--no-go] [--rust|--no-rust] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
 
 set -euo pipefail
 
 ENGINE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 STACK="auto"
+DEVCONTAINER_MODE="side-by-side"
 EXPLICIT_JAVA=""
 EXPLICIT_PYTHON=""
 EXPLICIT_GO=""
@@ -16,24 +17,28 @@ EXPLICIT_RUST=""
 NO_WIKI=false
 NO_COMMIT=false
 INIT_BRANCH="main"
+EXPLICIT_BRANCH=false
 TARGET_DIR=""
 
 usage() {
   cat <<'EOF'
-Usage: init-project.sh [--stack <auto|node|python|java|go|rust|bash>] [--no-java] [--no-python] [--go|--no-go] [--rust|--no-rust] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
+Usage: init-project.sh [--stack <auto|node|python|java|go|rust|bash>] [--devcontainer <side-by-side|replace|keep>] [--no-java] [--no-python] [--go|--no-go] [--rust|--no-rust] [--no-wiki] [--no-commit] [--branch <name>] <target-dir>
 
 Options:
-  --stack <type>  Stack profile: auto (detect manifests), node, python, java, go, rust, or bash (default: auto)
-  --no-java       Set INSTALL_JAVA="false" in .devcontainer/devcontainer.json
-  --no-python     Set INSTALL_PYTHON="false" in .devcontainer/devcontainer.json
-  --go            Set INSTALL_GO="true" in .devcontainer/devcontainer.json
-  --no-go         Set INSTALL_GO="false" in .devcontainer/devcontainer.json
-  --rust          Set INSTALL_RUST="true" in .devcontainer/devcontainer.json
-  --no-rust       Set INSTALL_RUST="false" in .devcontainer/devcontainer.json
-  --no-wiki       Skip scaffolding docs/wiki/
-  --no-commit     Leave files untracked/unstaged without creating an initial commit
-  --branch <name> Initial Git branch name when initializing a new repo (default: main)
-  -h, --help      Show this help message
+  --stack <type>          Stack profile: auto (detect manifests), node, python, java, go, rust, or bash (default: auto)
+  --devcontainer <mode>   Existing non-factory .devcontainer/devcontainer.json handling:
+                          side-by-side (default: .devcontainer/factory/devcontainer.json),
+                          replace (backup original to .pre-factory.bak), or keep (warn only)
+  --no-java               Set INSTALL_JAVA="false" in factory devcontainer.json
+  --no-python             Set INSTALL_PYTHON="false" in factory devcontainer.json
+  --go                    Set INSTALL_GO="true" in factory devcontainer.json
+  --no-go                 Set INSTALL_GO="false" in factory devcontainer.json
+  --rust                  Set INSTALL_RUST="true" in factory devcontainer.json
+  --no-rust               Set INSTALL_RUST="false" in factory devcontainer.json
+  --no-wiki               Skip scaffolding docs/wiki/
+  --no-commit             Leave files untracked/unstaged without creating an initial commit
+  --branch <name>         Initial Git branch (new repos) and pin DEFAULT_BRANCH in containerEnv
+  -h, --help              Show this help message
 EOF
 }
 
@@ -51,6 +56,22 @@ while [[ $# -gt 0 ]]; do
       STACK="${1#*=}"
       if [[ -z "$STACK" ]]; then
         echo "Error: --stack requires a non-empty value." >&2
+        exit 1
+      fi
+      shift
+      ;;
+    --devcontainer)
+      if [[ -z "${2:-}" ]]; then
+        echo "Error: --devcontainer requires a mode (side-by-side, replace, or keep)." >&2
+        exit 1
+      fi
+      DEVCONTAINER_MODE="$2"
+      shift 2
+      ;;
+    --devcontainer=*)
+      DEVCONTAINER_MODE="${1#*=}"
+      if [[ -z "$DEVCONTAINER_MODE" ]]; then
+        echo "Error: --devcontainer requires a non-empty mode." >&2
         exit 1
       fi
       shift
@@ -93,6 +114,7 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       INIT_BRANCH="$2"
+      EXPLICIT_BRANCH=true
       shift 2
       ;;
     --branch=*)
@@ -101,6 +123,7 @@ while [[ $# -gt 0 ]]; do
         echo "Error: --branch requires a non-empty branch name." >&2
         exit 1
       fi
+      EXPLICIT_BRANCH=true
       shift
       ;;
     -h|--help)
@@ -137,6 +160,23 @@ case "$STACK" in
     exit 1
     ;;
 esac
+
+case "$DEVCONTAINER_MODE" in
+  side-by-side|replace|keep)
+    ;;
+  *)
+    echo "Error: Invalid --devcontainer '${DEVCONTAINER_MODE}' (expected side-by-side, replace, or keep)." >&2
+    exit 1
+    ;;
+esac
+
+if [[ "$EXPLICIT_BRANCH" == true ]]; then
+  if [[ "$INIT_BRANCH" == *'"'* || "$INIT_BRANCH" == *'\'* ]] \
+    || ! git check-ref-format --branch "$INIT_BRANCH" >/dev/null 2>&1; then
+    echo "Error: Invalid --branch name '${INIT_BRANCH}'." >&2
+    exit 1
+  fi
+fi
 
 resolve_target_abs() {
   local raw="${1//\\//}"
@@ -246,6 +286,47 @@ replace_json_arg() {
   mv "$tmp" "$file"
 }
 
+inject_devcontainer_default_branch() {
+  local file="$1"
+  local branch="$2"
+  local tmp
+  tmp="$(mktemp "${file}.tmp.XXXXXX")"
+  awk -v branch="$branch" '
+    /"FACTORY_OUTBOX_DIR":[[:space:]]*"\/outbox"[[:space:]]*$/ {
+      sub(/[[:space:]]*$/, "")
+      print $0 ","
+      print "    \"DEFAULT_BRANCH\": \"" branch "\""
+      next
+    }
+    { print }
+  ' "$file" > "$tmp"
+  mv "$tmp" "$file"
+}
+
+is_factory_devcontainer() {
+  local file="$1"
+  [[ -f "$file" ]] && grep -qF '/opt/factory' "$file" && grep -qF 'setup-workspace.sh' "$file"
+}
+
+configure_devcontainer_file() {
+  local dst="$1"
+  local side_by_side="${2:-false}"
+  cp "${ENGINE_ROOT}/templates/devcontainer.json" "$dst"
+  replace_json_arg "$dst" "INSTALL_JAVA" "$install_java"
+  replace_json_arg "$dst" "INSTALL_PYTHON" "$install_python"
+  replace_json_arg "$dst" "INSTALL_GO" "$install_go"
+  replace_json_arg "$dst" "INSTALL_RUST" "$install_rust"
+  if [[ "$side_by_side" == true ]]; then
+    local tmp
+    tmp="$(mktemp "${dst}.tmp.XXXXXX")"
+    sed 's|"\.\./\.\./factory-engine/\.devcontainer|"../../../factory-engine/.devcontainer|g' "$dst" > "$tmp"
+    mv "$tmp" "$dst"
+  fi
+  if [[ "$EXPLICIT_BRANCH" == true ]]; then
+    inject_devcontainer_default_branch "$dst" "$INIT_BRANCH"
+  fi
+}
+
 configure_agents_stack() {
   local file="$1"
   local run_cmd="$2"
@@ -329,11 +410,38 @@ esac
 [[ -n "$EXPLICIT_GO" ]] && install_go="$EXPLICIT_GO"
 [[ -n "$EXPLICIT_RUST" ]] && install_rust="$EXPLICIT_RUST"
 
-if copy_if_missing "${ENGINE_ROOT}/templates/devcontainer.json" ".devcontainer/devcontainer.json"; then
-  replace_json_arg "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_JAVA" "$install_java"
-  replace_json_arg "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_PYTHON" "$install_python"
-  replace_json_arg "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_GO" "$install_go"
-  replace_json_arg "${TARGET_ABS}/.devcontainer/devcontainer.json" "INSTALL_RUST" "$install_rust"
+DC_PRIMARY="${TARGET_ABS}/.devcontainer/devcontainer.json"
+DC_FACTORY="${TARGET_ABS}/.devcontainer/factory/devcontainer.json"
+if [[ ! -e "$DC_PRIMARY" ]]; then
+  configure_devcontainer_file "$DC_PRIMARY" false
+  echo "  created: .devcontainer/devcontainer.json"
+elif is_factory_devcontainer "$DC_PRIMARY"; then
+  echo "  kept:    .devcontainer/devcontainer.json (factory-engine configured)"
+else
+  case "$DEVCONTAINER_MODE" in
+    side-by-side)
+      mkdir -p "${TARGET_ABS}/.devcontainer/factory"
+      if [[ -e "$DC_FACTORY" ]]; then
+        echo "  kept:    .devcontainer/factory/devcontainer.json"
+      else
+        configure_devcontainer_file "$DC_FACTORY" true
+        echo "  created: .devcontainer/factory/devcontainer.json (side-by-side; existing .devcontainer/devcontainer.json preserved)"
+      fi
+      ;;
+    replace)
+      DC_BAK="${TARGET_ABS}/.devcontainer/devcontainer.json.pre-factory.bak"
+      if [[ ! -e "$DC_BAK" ]]; then
+        cp "$DC_PRIMARY" "$DC_BAK"
+      fi
+      configure_devcontainer_file "$DC_PRIMARY" false
+      echo "  replaced: .devcontainer/devcontainer.json (backup at .devcontainer/devcontainer.json.pre-factory.bak)"
+      ;;
+    keep)
+      echo "  kept:    .devcontainer/devcontainer.json"
+      echo "  [WARNING] Existing .devcontainer/devcontainer.json is NOT configured for factory-engine." >&2
+      echo "            Re-run with --devcontainer side-by-side or --devcontainer replace so VS Code boots the factory container." >&2
+      ;;
+  esac
 fi
 
 if copy_if_missing "${ENGINE_ROOT}/templates/AGENTS.md" "AGENTS.md"; then
@@ -371,6 +479,21 @@ if copy_if_missing "${ENGINE_ROOT}/templates/AGENTS.md" "AGENTS.md"; then
     generic)
       ;;
   esac
+else
+  missing_agents_markers=()
+  grep -qF 'scripts/verify.sh' "${TARGET_ABS}/AGENTS.md" || missing_agents_markers+=("scripts/verify.sh")
+  grep -qF 'tests/acceptance' "${TARGET_ABS}/AGENTS.md" || missing_agents_markers+=("tests/acceptance/")
+  grep -qF 'docs/work-orders' "${TARGET_ABS}/AGENTS.md" || missing_agents_markers+=("docs/work-orders/")
+  if [[ "$NO_WIKI" == false ]]; then
+    grep -qF 'docs/wiki' "${TARGET_ABS}/AGENTS.md" || missing_agents_markers+=("docs/wiki/")
+  fi
+  if (( ${#missing_agents_markers[@]} > 0 )); then
+    echo "  [ACTION NEEDED] Existing AGENTS.md is missing factory-engine contract references:"
+    for miss in "${missing_agents_markers[@]}"; do
+      echo "    - ${miss}"
+    done
+    echo "                  Leaving AGENTS.md untouched; run 'setup-container.sh' inside the container to merge them via /factory-onboard."
+  fi
 fi
 copy_if_missing "${ENGINE_ROOT}/templates/work-order-TEMPLATE.md" "docs/work-orders/TEMPLATE.md" || true
 
@@ -513,7 +636,8 @@ if [[ "$HAS_COMMITS" == false && "$NO_COMMIT" == false ]]; then
   git_email="${GIT_AUTHOR_EMAIL:-$(git -C "$TARGET_ABS" config user.email 2>/dev/null || true)}"
   if [[ -n "$git_name" && -n "$git_email" ]]; then
     git -C "$TARGET_ABS" commit -q -m "chore: bootstrap factory project"
-    echo "Created initial commit on branch '${INIT_BRANCH}'."
+    CURRENT_INIT_BRANCH="$(git -C "$TARGET_ABS" symbolic-ref --short HEAD 2>/dev/null || printf '%s' "$INIT_BRANCH")"
+    echo "Created initial commit on branch '${CURRENT_INIT_BRANCH}'."
   else
     echo "Note: Files are staged, but Git user.name/user.email is not configured."
     echo "Run inside ${TARGET_ABS}:"
@@ -535,9 +659,12 @@ echo "=== Next Steps for ${PROJECT_NAME} ==="
 echo "1. Customize AGENTS.md, scripts/verify.sh, and starter code in src/ (and commit if updated)."
 echo "2. Open ${TARGET_ABS} in VS Code and run: Dev Containers: Rebuild and Reopen in Container"
 echo "3. Inside the container terminal:"
-echo "     setup-container.sh                         # guided Git identity, agy login & pre-flight check"
+echo "     setup-container.sh                         # guided Git identity, agy login, contract & onboarding check"
+if [[ "$HAS_COMMITS" == true && "$NO_WIKI" == false ]]; then
+  echo "     seed-wiki.sh                               # optional: seed docs/wiki/ from existing codebase"
+fi
 echo "     plan-wo.sh my-first-feature"
 echo "     run-wo.sh docs/work-orders/WO-001-my-first-feature.md"
 echo "     ship-wo.sh docs/work-orders/WO-001-my-first-feature.md"
-echo "4. Pull shipped /outbox bundles back to the host (from ${TARGET_ABS} in Git Bash):"
+echo "4. Pull shipped /outbox bundles (or export-outbox.sh bundles) back to the host (from ${TARGET_ABS} in Git Bash):"
 echo "     ../factory-engine/bin/pull-outbox.sh"

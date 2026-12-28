@@ -153,7 +153,7 @@ fi
 if [[ "$DELETE_BRANCH" == true && "$HAS_BRANCH" == true ]]; then
   CURRENT_BRANCH="$(factory_guard_git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   if [[ "$CURRENT_BRANCH" == "$BRANCH_NAME" ]]; then
-    echo "Error: Branch '${BRANCH_NAME}' is currently checked out in '${REPO_ROOT}'. Switch to '${DEFAULT_BRANCH}' before deleting it." >&2
+    echo "Error: Branch '${BRANCH_NAME}' is currently checked out in '${REPO_ROOT}'. Switch to another branch before deleting it." >&2
     exit 1
   fi
 fi
@@ -200,7 +200,7 @@ fi
 if [[ "$DELETE_BRANCH" == true && "$HAS_BRANCH" == true ]]; then
   CURRENT_BRANCH="$(factory_guard_git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   if [[ "$CURRENT_BRANCH" == "$BRANCH_NAME" ]]; then
-    echo "Error: Branch '${BRANCH_NAME}' is currently checked out in '${REPO_ROOT}'. Switch to '${DEFAULT_BRANCH}' before deleting it." >&2
+    echo "Error: Branch '${BRANCH_NAME}' is currently checked out in '${REPO_ROOT}'. Switch to another branch before deleting it." >&2
     exit 1
   fi
   "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" branch -D "$BRANCH_NAME"

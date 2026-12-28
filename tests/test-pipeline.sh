@@ -362,6 +362,13 @@ SHIM
       wiki_violation)
         printf '// wiki touched src\n' > src/wiki-leak.txt
         ;;
+      wiki_seed)
+        mkdir -p docs/wiki/modules
+        printf '# Project Overview\n\nSeeded by stub wiki agent.\n' > docs/wiki/overview.md
+        printf '# App Module\n\nCovers `src/app.js`.\n' > docs/wiki/modules/app.md
+        printf '\n- [[overview]]\n- [[modules/app]]\n' >> docs/wiki/index.md
+        printf '\n- [2026-01-01T00:00:00Z] SEED source="codebase"\n' >> docs/wiki/log.md
+        ;;
       *)
         printf '\n- Updated by stub wiki agent\n' >> docs/wiki/index.md
         printf '\n- [2026-01-01T00:00:00Z] INGEST source="WO-001"\n' >> docs/wiki/log.md
@@ -1350,6 +1357,53 @@ if [[ ! -e "${TMP_21E}/build.count" ]]; then
   pass "pre-build fail-fast guard did not invoke /factory-build"
 else
   fail "pre-build fail-fast guard unexpectedly invoked /factory-build"
+fi
+
+# --- Test 22: seed-wiki.sh (brownfield wiki seeding & scope guards) ---
+if seed-wiki.sh --help >/dev/null 2>&1; then
+  pass "seed-wiki.sh --help exits 0"
+else
+  fail "seed-wiki.sh --help failed"
+fi
+
+TMP_SEED="$(make_temp_dir)"
+PROJ_SEED="${TMP_SEED}/proj"
+make_sample_project "$PROJ_SEED"
+printf 'export const app = 1;\n' > "${PROJ_SEED}/src/app.js"
+git -C "$PROJ_SEED" add src/app.js
+git -C "$PROJ_SEED" commit -q -m "feat: add sample app"
+SEED_PRE_SHA="$(git -C "$PROJ_SEED" rev-parse HEAD)"
+
+if (cd "$PROJ_SEED" && STUB_AGY_SCENARIO=wiki_seed seed-wiki.sh src/app.js >/dev/null 2>&1); then
+  pass "seed-wiki.sh succeeds with valid focus path"
+else
+  fail "seed-wiki.sh failed on happy path"
+fi
+assert_file_exists "${PROJ_SEED}/docs/wiki/overview.md" "seed-wiki.sh created docs/wiki/overview.md"
+assert_file_exists "${PROJ_SEED}/docs/wiki/modules/app.md" "seed-wiki.sh created docs/wiki/modules/app.md"
+assert_contains "$(cat "${PROJ_SEED}/docs/wiki/index.md")" "[[overview]]" "seed-wiki.sh updated docs/wiki/index.md"
+assert_contains "$(cat "${PROJ_SEED}/docs/wiki/log.md")" "SEED" "seed-wiki.sh appended SEED entry to docs/wiki/log.md"
+assert_eq "$(git -C "$PROJ_SEED" rev-parse HEAD)" "$SEED_PRE_SHA" "seed-wiki.sh leaves edits unstaged without committing"
+
+if (cd "$PROJ_SEED" && STUB_AGY_SCENARIO=wiki_seed seed-wiki.sh >/dev/null 2>&1); then
+  fail "seed-wiki.sh ran on dirty working tree"
+else
+  pass "seed-wiki.sh rejects dirty working tree"
+fi
+
+git -C "$PROJ_SEED" checkout -- docs/wiki
+git -C "$PROJ_SEED" clean -fd -- docs/wiki
+
+if (cd "$PROJ_SEED" && STUB_AGY_SCENARIO=wiki_seed seed-wiki.sh ../outside.txt >/dev/null 2>&1); then
+  fail "seed-wiki.sh accepted focus path outside repo"
+else
+  pass "seed-wiki.sh rejects focus path outside repo"
+fi
+
+if (cd "$PROJ_SEED" && STUB_AGY_SCENARIO=wiki_violation seed-wiki.sh >/dev/null 2>&1); then
+  fail "seed-wiki.sh failed to catch mutation outside docs/wiki"
+else
+  pass "seed-wiki.sh catches mutation outside docs/wiki"
 fi
 
 finish_tests "test-pipeline"

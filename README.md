@@ -2,7 +2,7 @@
 
 `factory-engine` is a reusable, Linux Devcontainer-based **Ring-0 containment and orchestration engine**. It lives in a **sibling directory** next to each target project on the host so that AI agents running inside `/workspace` cannot tamper with the container image, Git hooks, orchestration scripts, skill definitions, or your host repository.
 
-New here? Follow **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** for the setup checklist, **[docs/WALKTHROUGH.md](docs/WALKTHROUGH.md)** for a complete worked example with real outputs, or **[docs/SECURITY.md](docs/SECURITY.md)** for the security architecture.
+New here? Follow **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** for the overview, **[docs/WALKTHROUGH.md](docs/WALKTHROUGH.md)** for a greenfield worked example, **[docs/BROWNFIELD.md](docs/BROWNFIELD.md)** for onboarding an existing repository, or **[docs/SECURITY.md](docs/SECURITY.md)** for the security architecture.
 
 ## Host Directory Layout
 
@@ -22,7 +22,8 @@ dev/
 │   │       └── maintenance.yml  # Weekly --no-cache rebuild, osv-scanner CVE scan & update alerts
 │   ├── bin/                     # On PATH inside container (/opt/factory/bin)
 │   │   ├── init-project.sh      # Host bootstrapper to scaffold/onboard a sibling project
-│   │   ├── pull-outbox.sh       # Host helper to pull shipped /outbox bundles safely
+│   │   ├── pull-outbox.sh       # Host helper to pull shipped/exported /outbox bundles safely
+│   │   ├── export-outbox.sh     # Export non-WO commits (onboarding, wiki) to /outbox bundle
 │   │   ├── setup-container.sh   # Guided container onboarding (Git identity, agy login, contract check)
 │   │   ├── setup-workspace.sh   # Bootstraps /workspace by cloning read-only /repo
 │   │   ├── sync-from-host.sh    # Fast-forwards current (or named) branch from read-only host
@@ -30,11 +31,13 @@ dev/
 │   │   ├── run-wo.sh            # Role-isolated Build -> Verify -> QA -> Review pipeline
 │   │   ├── clean-wo.sh          # Safely clean stalled/abandoned worktrees, logs & branches
 │   │   ├── ship-wo.sh           # Human-gated merge, wiki compile, log archive & /outbox bundle
+│   │   ├── seed-wiki.sh         # Seed $WIKI_DIR from an existing brownfield codebase
 │   │   ├── lint-wiki.sh         # Read-only or --fix obsidian-wiki health pass
 │   │   └── check-updates.sh     # Checks agy CLI, obsidian-wiki SHA & base image freshness
 │   ├── docs/
 │   │   ├── GETTING-STARTED.md   # Setup checklist & end-to-end reference guide
-│   │   ├── WALKTHROUGH.md       # Complete worked example from init to host pull
+│   │   ├── WALKTHROUGH.md       # Complete greenfield worked example from init to host pull
+│   │   ├── BROWNFIELD.md        # Step-by-step guide for onboarding an existing repository
 │   │   └── SECURITY.md          # Threat model, UID/Git isolation, HMAC lifecycle & non-goals
 │   ├── lib/
 │   │   └── common.sh            # Shared config, UID/Git guards, HMAC signing & harness boundary
@@ -96,6 +99,8 @@ For the full threat model, UID/Git permission matrix, container capability harde
    ```bash
    sync-from-host.sh            # fast-forwards current branch (e.g. main or develop) from host
    clean-wo.sh --list           # list active/stalled Work Order clones, logs & branches
+   seed-wiki.sh                 # seed docs/wiki/ from an existing brownfield codebase
+   export-outbox.sh --name onboarding  # export non-WO commits to /outbox for pull-outbox.sh
    lint-wiki.sh                 # or lint-wiki.sh --fix
    check-updates.sh             # check agy, obsidian-wiki & base image freshness
    ```
@@ -109,14 +114,14 @@ For the full threat model, UID/Git permission matrix, container capability harde
 | `build` | `run-wo.sh` | `build` (`factory-build`) | `BUILD_MODEL` | `skills/factory-build/SKILL.md` | Writes non-protected paths only; commits to `feat/<wo-slug>`. |
 | `qa` | `run-wo.sh` | `qa` (`factory-qa`) | `QA_MODEL` | `skills/factory-qa/SKILL.md` | Writes/commits only `tests/acceptance/` on `VERDICT: PASS`; resets on `FAIL`. |
 | `review` | `run-wo.sh`, `lint-wiki.sh` | `review` (`factory-review`) | `REVIEW_MODEL` (`WIKI_MODEL` in `lint-wiki.sh`) | `skills/factory-review/SKILL.md` (or read-only wiki audit prompt) | Strictly read-only (`EACCES` everywhere; `pre-commit` blocks all commits). |
-| `wiki` | `ship-wo.sh`, `lint-wiki.sh --fix` | `wiki` (`factory-wiki`) | `WIKI_MODEL` | Orchestrator prompts + allowlisted `obsidian-wiki` skills | Writes only `$WIKI_DIR` Markdown directly (no `.env` or CLI binary); `ship-wo.sh` commits verified edits as `vscode`, while `lint-wiki.sh --fix` leaves edits unstaged for human review. |
+| `wiki` | `ship-wo.sh`, `seed-wiki.sh`, `lint-wiki.sh --fix` | `wiki` (`factory-wiki`) | `WIKI_MODEL` | Orchestrator prompts + allowlisted `obsidian-wiki` skills | Writes only `$WIKI_DIR` Markdown directly (no `.env` or CLI binary); `ship-wo.sh` commits verified edits as `vscode`, while `seed-wiki.sh` and `lint-wiki.sh --fix` leave edits unstaged for human review. |
 
 - **Dual-role `lint-wiki.sh`:** Default `lint-wiki.sh` runs under `FACTORY_ROLE=review` (`factory-review`) with `$WIKI_MODEL` so kernel permissions enforce a zero-write audit; `lint-wiki.sh --fix` runs under `FACTORY_ROLE=wiki` (`factory-wiki`) scoped strictly to `$WIKI_DIR`.
 - **Skill Discovery:** [.devcontainer/Dockerfile](.devcontainer/Dockerfile) installs [.devcontainer/skills.json](.devcontainer/skills.json) at `/etc/factory/skills.json` (symlinked into `/home/vscode/.gemini/config/skills.json` and into every stage's ephemeral `$STAGE_HOME/.gemini/config/skills.json` by `run-stage`). It registers `/opt/factory/skills` alongside the `include_only`-allowlisted `/opt/external-skills/obsidian-wiki/skills`, while `run-wo.sh` also passes explicit `${FACTORY_HOME}/skills/factory-*/SKILL.md` paths in stage prompts.
 
 ## Onboarding a Sibling Project
 
-See **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** for the complete walkthrough.
+See **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** for the general guide, **[docs/WALKTHROUGH.md](docs/WALKTHROUGH.md)** for greenfield repos, or **[docs/BROWNFIELD.md](docs/BROWNFIELD.md)** for existing repositories.
 
 **Fast path (from the parent directory holding `factory-engine`):**
 
@@ -124,7 +129,7 @@ See **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** for the complete walk
 ./factory-engine/bin/init-project.sh [--stack auto|node|python|java|go|rust|bash] <your-project>
 ```
 
-`--stack auto` (default) inspects existing manifests (`package.json`, `pyproject.toml`/`requirements.txt`, `build.gradle*`/`pom.xml`, `go.mod`, `Cargo.toml`) to tune `INSTALL_JAVA`, `INSTALL_PYTHON`, `INSTALL_GO`, and `INSTALL_RUST`, pre-fill `AGENTS.md` commands, and generate a stack-appropriate `scripts/verify.sh` (or pass `--stack node`, `--stack go`, `--stack rust`, etc. on a brand-new project). Pass `--no-java` / `--no-python` / `--go` / `--no-go` / `--rust` / `--no-rust` to toggle toolchains explicitly, `--no-wiki` to skip `docs/wiki/`, or `--no-commit` to review before committing. The script is non-destructive on existing repos and sets executable Git modes (`100755`) for `scripts/verify.sh` and `tests/acceptance/smoke.sh`.
+`--stack auto` (default) inspects existing manifests to tune toolchain build args (`INSTALL_JAVA`, `INSTALL_PYTHON`, `INSTALL_GO`, `INSTALL_RUST`), pre-fill `AGENTS.md` commands on new repos, and generate a stack-appropriate `scripts/verify.sh`. Existing non-factory `.devcontainer/devcontainer.json` files default to `--devcontainer side-by-side` (also supports `replace` and `keep`), existing `AGENTS.md` files are preserved for `/factory-onboard` reconciliation, and `--branch <name>` pins `DEFAULT_BRANCH` in `containerEnv`. See **[docs/BROWNFIELD.md](docs/BROWNFIELD.md)** for the full brownfield workflow (host commit before container start, VS Code picker, `seed-wiki.sh`, and `export-outbox.sh`).
 
 Manual checklist:
 

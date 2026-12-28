@@ -597,4 +597,176 @@ else
   pass "pull-outbox.sh rejects dirty host working tree"
 fi
 
+# 10. Brownfield onboarding: --devcontainer modes, AGENTS.md checks, --branch pin, export-outbox.sh
+EXPORT_OUTBOX_SCRIPT="${ENGINE_ROOT}/bin/export-outbox.sh"
+
+if "$EXPORT_OUTBOX_SCRIPT" --help >/dev/null 2>&1; then
+  pass "export-outbox.sh --help exits 0"
+else
+  fail "export-outbox.sh --help failed"
+fi
+
+TMP10="$(make_temp_dir)"
+HOME10="${TMP10}/home"
+mkdir -p "$HOME10"
+cat <<'EOF' > "${HOME10}/.gitconfig"
+[user]
+  name = Brownfield Tester
+  email = brownfield@local
+[commit]
+  gpgsign = false
+EOF
+
+# 10a. Default --devcontainer side-by-side preserves original & creates .devcontainer/factory/devcontainer.json
+BF_SBS="${TMP10}/bf-side-by-side"
+init_git_repo "$BF_SBS"
+mkdir -p "${BF_SBS}/.devcontainer"
+printf '{"name": "Existing App Container"}\n' > "${BF_SBS}/.devcontainer/devcontainer.json"
+printf '# Existing Team AGENTS Guide\n' > "${BF_SBS}/AGENTS.md"
+git -C "$BF_SBS" add -A
+git -C "$BF_SBS" commit -q -m "chore: existing repo"
+BF_SBS_OUT="$(HOME="$HOME10" "$INIT_SCRIPT" --branch develop "$BF_SBS" 2>&1)"
+assert_contains "$(cat "${BF_SBS}/.devcontainer/devcontainer.json")" "Existing App Container" "side-by-side preserves original devcontainer.json"
+assert_file_exists "${BF_SBS}/.devcontainer/factory/devcontainer.json" "side-by-side creates .devcontainer/factory/devcontainer.json"
+assert_contains "$(cat "${BF_SBS}/.devcontainer/factory/devcontainer.json")" "../../../factory-engine/.devcontainer" "side-by-side adjusts relative Dockerfile/context paths"
+assert_contains "$(cat "${BF_SBS}/.devcontainer/factory/devcontainer.json")" '"/opt/factory"' "side-by-side includes /opt/factory mount"
+assert_contains "$(cat "${BF_SBS}/.devcontainer/factory/devcontainer.json")" '"DEFAULT_BRANCH": "develop"' "explicit --branch develop pins DEFAULT_BRANCH in containerEnv"
+assert_eq "$(cat "${BF_SBS}/AGENTS.md")" "# Existing Team AGENTS Guide" "brownfield init preserves existing AGENTS.md"
+assert_contains "$BF_SBS_OUT" "[ACTION NEEDED]" "brownfield init warns on missing AGENTS.md factory contract refs"
+assert_contains "$BF_SBS_OUT" "scripts/verify.sh" "brownfield init lists missing scripts/verify.sh in AGENTS.md"
+
+# 10b. --devcontainer replace backs up original and installs factory config in place
+BF_REP="${TMP10}/bf-replace"
+init_git_repo "$BF_REP"
+mkdir -p "${BF_REP}/.devcontainer"
+printf '{"name": "Old Container"}\n' > "${BF_REP}/.devcontainer/devcontainer.json"
+git -C "$BF_REP" add -A
+git -C "$BF_REP" commit -q -m "chore: existing repo"
+HOME="$HOME10" "$INIT_SCRIPT" --devcontainer replace "$BF_REP" >/dev/null 2>&1
+assert_file_exists "${BF_REP}/.devcontainer/devcontainer.json.pre-factory.bak" "replace backs up original devcontainer.json"
+assert_contains "$(cat "${BF_REP}/.devcontainer/devcontainer.json.pre-factory.bak")" "Old Container" "backup preserves original devcontainer.json content"
+assert_contains "$(cat "${BF_REP}/.devcontainer/devcontainer.json")" "setup-workspace.sh" "replace installs factory devcontainer.json in place"
+
+# 10c. --devcontainer keep leaves original untouched and warns
+BF_KEEP="${TMP10}/bf-keep"
+init_git_repo "$BF_KEEP"
+mkdir -p "${BF_KEEP}/.devcontainer"
+printf '{"name": "Legacy Container"}\n' > "${BF_KEEP}/.devcontainer/devcontainer.json"
+git -C "$BF_KEEP" add -A
+git -C "$BF_KEEP" commit -q -m "chore: existing repo"
+BF_KEEP_OUT="$(HOME="$HOME10" "$INIT_SCRIPT" --devcontainer keep "$BF_KEEP" 2>&1)"
+assert_contains "$(cat "${BF_KEEP}/.devcontainer/devcontainer.json")" "Legacy Container" "keep preserves original devcontainer.json"
+assert_dir_missing "${BF_KEEP}/.devcontainer/factory" "keep does not create .devcontainer/factory"
+assert_contains "$BF_KEEP_OUT" "[WARNING]" "keep prints warning for non-factory devcontainer.json"
+
+# 10d. setup-container.sh detects missing contract sections in brownfield AGENTS.md & exports onboard.bundle
+BF_SETUP="${TMP10}/bf-setup"
+OUTBOX10="${TMP10}/outbox"
+mkdir -p "$OUTBOX10"
+init_git_repo "$BF_SETUP"
+printf '# Existing Guide (no factory refs)\n' > "${BF_SETUP}/AGENTS.md"
+git -C "$BF_SETUP" add AGENTS.md
+git -C "$BF_SETUP" commit -q -m "chore: initial brownfield"
+HOME="$HOME10" "$INIT_SCRIPT" --no-java --no-python "$BF_SETUP" >/dev/null 2>&1
+git -C "$BF_SETUP" add -A
+git -C "$BF_SETUP" add --chmod=+x scripts/verify.sh tests/acceptance/smoke.sh
+git -C "$BF_SETUP" commit -q -m "chore: stage factory scaffolding"
+
+CHECK10_OUT="$(cd "$BF_SETUP" && HOME="$HOME10" FACTORY_ISOLATE_UID=0 AGY_BIN="$STUB8" "$SETUP_CONTAINER_SCRIPT" --check 2>&1 || true)"
+assert_contains "$CHECK10_OUT" "missing factory-engine contract references" "setup-container.sh --check warns on brownfield AGENTS.md missing contract refs"
+
+STUB10_ONBOARD="${TMP10}/agy-onboard"
+cat <<'EOF' > "$STUB10_ONBOARD"
+#!/usr/bin/env bash
+if [[ "${1:-}" == "models" ]]; then
+  cat <<'MODELS'
+gemini-4-neon-high            Gemini 4 Neon High
+gemini-pro-orchestrator-neon  Gemini Pro Orchestrator
+gemini-4-hydrogen-high        Gemini 4 Hydrogen High
+claude-sonnet-5-5-medium      Claude Sonnet 5.5 Medium
+MODELS
+  exit 0
+fi
+if [[ "${1:-}" == "--model" ]]; then
+  cat <<'MD' >> AGENTS.md
+
+## Factory Contract
+- Run: `node src/index.js`
+- Verify: `./scripts/verify.sh`
+- Acceptance: `tests/acceptance/`
+- Work Orders: `docs/work-orders/`
+- Wiki: `docs/wiki/index.md`
+MD
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$STUB10_ONBOARD"
+
+# Answers: y (launch /factory-onboard), y (commit onboarding), n (skip seed-wiki), y (export onboard.bundle)
+if (cd "$BF_SETUP" && printf 'y\ny\nn\ny\n' | HOME="$HOME10" FACTORY_ISOLATE_UID=0 FACTORY_OUTBOX_DIR="$OUTBOX10" AGY_BIN="$STUB10_ONBOARD" "$SETUP_CONTAINER_SCRIPT" >/dev/null 2>&1); then
+  pass "setup-container.sh reconciles brownfield AGENTS.md and exports onboard.bundle"
+else
+  fail "setup-container.sh brownfield onboard + export failed"
+fi
+assert_file_exists "${OUTBOX10}/onboard.bundle" "setup-container.sh exported onboard.bundle to outbox"
+
+# 10e. export-outbox.sh guards & pull-outbox.sh round-trip on develop branch
+HOST10="${TMP10}/brownfield-host"
+WS10="${TMP10}/brownfield-ws"
+OUTBOX10E="${TMP10}/outbox-e"
+mkdir -p "$OUTBOX10E"
+init_git_repo "$HOST10"
+printf 'init\n' > "${HOST10}/README.md"
+git -C "$HOST10" add README.md
+git -C "$HOST10" commit -q -m "chore: init"
+git -C "$HOST10" checkout -q -b develop
+git clone -q --origin host "$HOST10" "$WS10"
+git -C "$WS10" checkout -q develop
+git -C "$WS10" config user.name "WS Author"
+git -C "$WS10" config user.email "ws@local"
+git -C "$WS10" config commit.gpgsign false
+
+if (cd "$WS10" && FACTORY_OUTBOX_DIR="$OUTBOX10E" "$EXPORT_OUTBOX_SCRIPT" --name ../escape >/dev/null 2>&1); then
+  fail "export-outbox.sh allowed path-traversal --name"
+else
+  pass "export-outbox.sh rejects path-traversal --name"
+fi
+
+printf 'dirty\n' >> "${WS10}/README.md"
+if (cd "$WS10" && FACTORY_OUTBOX_DIR="$OUTBOX10E" "$EXPORT_OUTBOX_SCRIPT" --name dirty-case >/dev/null 2>&1); then
+  fail "export-outbox.sh allowed exporting dirty working tree"
+else
+  pass "export-outbox.sh rejects dirty working tree"
+fi
+git -C "$WS10" checkout -- README.md
+
+git -C "$WS10" checkout -q --detach HEAD
+if (cd "$WS10" && FACTORY_OUTBOX_DIR="$OUTBOX10E" "$EXPORT_OUTBOX_SCRIPT" --name detached-case >/dev/null 2>&1); then
+  fail "export-outbox.sh allowed exporting detached HEAD"
+else
+  pass "export-outbox.sh rejects detached HEAD"
+fi
+git -C "$WS10" checkout -q develop
+
+printf 'onboarded\n' >> "${WS10}/README.md"
+git -C "$WS10" add README.md
+git -C "$WS10" commit -q -m "chore: onboard develop"
+WS10_SHA="$(git -C "$WS10" rev-parse HEAD)"
+
+if (cd "$WS10" && FACTORY_OUTBOX_DIR="$OUTBOX10E" "$EXPORT_OUTBOX_SCRIPT" --name onboard >/dev/null 2>&1); then
+  pass "export-outbox.sh exported onboard.bundle on develop"
+else
+  fail "export-outbox.sh failed on develop"
+fi
+assert_file_exists "${OUTBOX10E}/onboard.bundle" "export-outbox.sh created onboard.bundle"
+assert_contains "$(git bundle list-heads "${OUTBOX10E}/onboard.bundle")" "refs/heads/develop" "exported bundle contains refs/heads/develop"
+
+if (cd "$HOST10" && DOCKER_BIN="$DOCKER_STUB9" STUB_OUTBOX="$OUTBOX10E" STUB_EXPECTED_VOL="brownfield-host-outbox" "$PULL_OUTBOX_SCRIPT" onboard >/dev/null 2>&1); then
+  pass "pull-outbox.sh pulled exported onboard.bundle into host develop"
+else
+  fail "pull-outbox.sh failed to pull onboard.bundle into host develop"
+fi
+assert_eq "$(git -C "$HOST10" rev-parse HEAD)" "$WS10_SHA" "host develop advanced to exported onboarding commit"
+
 finish_tests "test-workspace"
