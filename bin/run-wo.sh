@@ -288,7 +288,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
 
       PRE_BUILD_SHA="$CURRENT_HEAD"
 
-      echo "=== [1/4] BUILD (Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${BUILD_MODEL}) ==="
+      echo "=== [1/4] BUILD ($(date -u +%H:%M:%SZ) | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${BUILD_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
       T0="$(date +%s)"
       PROTECTED_LIST="$(printf '%s, ' "${FACTORY_PROTECTED_PATHS[@]}")"
       PROTECTED_LIST="${PROTECTED_LIST%, }"
@@ -378,7 +378,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       QA_PASSED_SHA=""
       write_stage_state "" ""
 
-      echo "=== [2/4] SENSOR (Deterministic ${VERIFY_CMD}) ==="
+      echo "=== [2/4] SENSOR ($(date -u +%H:%M:%SZ) | Deterministic ${VERIFY_CMD}) ==="
       T0="$(date +%s)"
       if bash -c "$VERIFY_CMD" | tee "${LOG_DIR}/verify.log"; then
         VERIFY_ELAPSED="$(( $(date +%s) - T0 ))s"
@@ -426,9 +426,9 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
 
     if [[ "$START_STAGE" != "review" ]]; then
       if [[ "$START_STAGE" == "qa" ]]; then
-        echo "=== [3/4] INDEPENDENT QA (Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${QA_MODEL}) ==="
+        echo "=== [3/4] INDEPENDENT QA ($(date -u +%H:%M:%SZ) | Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${QA_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
       else
-        echo "=== [3/4] INDEPENDENT QA (Model: ${QA_MODEL}) ==="
+        echo "=== [3/4] INDEPENDENT QA ($(date -u +%H:%M:%SZ) | Model: ${QA_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
       fi
       T0="$(date +%s)"
       QA_PROMPT="Follow ${FACTORY_HOME}/skills/factory-qa/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: PASS' or 'VERDICT: FAIL'."
@@ -513,9 +513,9 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     fi
 
     if [[ "$START_STAGE" == "review" ]]; then
-      echo "=== [4/4] INDEPENDENT REVIEW (Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${REVIEW_MODEL}) ==="
+      echo "=== [4/4] INDEPENDENT REVIEW ($(date -u +%H:%M:%SZ) | Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${REVIEW_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
     else
-      echo "=== [4/4] INDEPENDENT REVIEW (Model: ${REVIEW_MODEL}) ==="
+      echo "=== [4/4] INDEPENDENT REVIEW ($(date -u +%H:%M:%SZ) | Model: ${REVIEW_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
     fi
     PRE_REVIEW_SHA="$(factory_guard_git rev-parse HEAD)"
     T0="$(date +%s)"

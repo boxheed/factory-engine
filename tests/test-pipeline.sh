@@ -165,6 +165,13 @@ SHIM
         mkdir -p config
         printf 'SECRET=1\n' > config/secret.env
         ;;
+      build_slow_ok)
+        mkdir -p src
+        printf 'export const slow = true;\n' > src/slow.js
+        sleep 3
+        git add src/slow.js
+        git commit -q -m "feat(slow): implement slow ok feature"
+        ;;
       *)
         mkdir -p src
         printf 'export const version = "%s";\n' "$(date +%s%N)" > src/feature.js
@@ -1404,6 +1411,41 @@ if (cd "$PROJ_SEED" && STUB_AGY_SCENARIO=wiki_violation seed-wiki.sh >/dev/null 
   fail "seed-wiki.sh failed to catch mutation outside docs/wiki"
 else
   pass "seed-wiki.sh catches mutation outside docs/wiki"
+fi
+
+# --- Test 23: Stage heartbeat telemetry on stderr without polluting stage logs ---
+TMP_HB="$(make_temp_dir)"
+PROJ_HB="${TMP_HB}/proj"
+HB_ERR="${TMP_HB}/hb.err"
+make_sample_project "$PROJ_HB"
+(
+  cd "$PROJ_HB"
+  printf 'y\n' | plan-wo.sh hb-case >/dev/null
+  FACTORY_HEARTBEAT_INTERVAL=1 STUB_AGY_SCENARIO=build_slow_ok \
+    run-wo.sh docs/work-orders/WO-001-hb-case.md >/dev/null 2>"$HB_ERR"
+)
+HB_LOG_DIR="${PROJ_HB}/.worktrees/.logs/wo-001-hb-case"
+assert_contains "$(cat "$HB_ERR")" "[factory-build " "heartbeat emits [factory-build ...] status line on stderr"
+assert_contains "$(cat "$HB_ERR")" "worktree:" "heartbeat includes worktree activity summary"
+if grep -qF "[factory-build " "${HB_LOG_DIR}/build.log" "${HB_LOG_DIR}/qa.log" "${HB_LOG_DIR}/review.log"; then
+  fail "heartbeat leaked into stage log files"
+else
+  pass "heartbeat does not pollute stage log files"
+fi
+assert_contains "$(cat "${HB_LOG_DIR}/trailers.txt")" "QA-Verdict: PASS" "heartbeat run preserved clean QA verdict"
+assert_contains "$(cat "${HB_LOG_DIR}/trailers.txt")" "Review-Verdict: APPROVE" "heartbeat run preserved clean Review verdict"
+
+HB_OFF_ERR="${TMP_HB}/hb-off.err"
+git -C "$PROJ_HB" branch -D feat/wo-001-hb-case >/dev/null
+(
+  cd "$PROJ_HB"
+  FACTORY_HEARTBEAT_INTERVAL=0 STUB_AGY_SCENARIO=build_slow_ok \
+    run-wo.sh --fresh docs/work-orders/WO-001-hb-case.md >/dev/null 2>"$HB_OFF_ERR"
+)
+if grep -qF "[factory-build " "$HB_OFF_ERR"; then
+  fail "FACTORY_HEARTBEAT_INTERVAL=0 failed to suppress heartbeat lines"
+else
+  pass "FACTORY_HEARTBEAT_INTERVAL=0 suppresses heartbeat lines"
 fi
 
 finish_tests "test-pipeline"

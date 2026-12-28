@@ -84,6 +84,9 @@ _factory_sanitize_path
 # e.g. "45m", "2h"). Set to 0 or empty to disable.
 FACTORY_STAGE_TIMEOUT="${FACTORY_STAGE_TIMEOUT-60m}"
 FACTORY_STAGE_KILL_GRACE="${FACTORY_STAGE_KILL_GRACE:-30s}"
+# Periodic stderr progress heartbeat interval (seconds) during non-interactive
+# agent stages. Set to 0 or empty to disable.
+FACTORY_HEARTBEAT_INTERVAL="${FACTORY_HEARTBEAT_INTERVAL:-30}"
 
 # Single source of truth for paths protected from FACTORY_ROLE=build.
 # Both githooks/pre-commit and bin/run-wo.sh consume this list.
@@ -662,13 +665,144 @@ factory_stage_prepare_ro_dir() {
   printf '%s\n' "$ro_dir"
 }
 
+_factory_format_duration() {
+  local secs="${1:-0}"
+  if (( secs < 60 )); then
+    printf '%ss\n' "$secs"
+  elif (( secs < 3600 )); then
+    printf '%sm%02ds\n' "$(( secs / 60 ))" "$(( secs % 60 ))"
+  else
+    printf '%sh%02dm\n' "$(( secs / 3600 ))" "$(( (secs % 3600) / 60 ))"
+  fi
+}
+
+_factory_heartbeat_loop() {
+  local role="$1"
+  local stage_user="$2"
+  local workdir="$3"
+  local base_sha="$4"
+  local is_isolated="$5"
+  local interval="$6"
+  local sleep_pid=""
+
+  _hb_stop() {
+    if [[ -n "$sleep_pid" ]]; then
+      kill "$sleep_pid" 2>/dev/null || true
+    fi
+    exit 0
+  }
+  trap _hb_stop TERM INT
+
+  local start_ts prev_cpu="" idle_secs=0
+  start_ts="$(date +%s)"
+  local timeout_label="${FACTORY_STAGE_TIMEOUT:-none}"
+  if [[ -z "$timeout_label" || "$timeout_label" == "0" ]]; then
+    timeout_label="none"
+  fi
+
+  while true; do
+    sleep "$interval" &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || break
+    sleep_pid=""
+
+    local now elapsed elapsed_fmt
+    now="$(date +%s)"
+    elapsed="$(( now - start_ts ))"
+    elapsed_fmt="$(_factory_format_duration "$elapsed")"
+
+    local -a parts=()
+
+    if [[ "$is_isolated" == "1" ]] && command -v ps >/dev/null 2>&1; then
+      local ps_out parsed total_cpu active_cmd
+      ps_out="$(ps -u "$stage_user" -o pid=,cputimes=,args= 2>/dev/null || true)"
+      if [[ -n "$ps_out" ]]; then
+        parsed="$(printf '%s\n' "$ps_out" | awk '
+          {
+            cpu += $2
+            $1 = ""; $2 = ""
+            sub(/^[[:space:]]+/, "")
+            cmd = $0
+            if (cmd ~ /run-stage/ || cmd ~ /\/timeout / || cmd ~ /setpriv /) next
+            if (cmd ~ /\/agy / || cmd ~ /^agy /) {
+              if (agy_cmd == "") agy_cmd = cmd
+            } else {
+              child_cmd = cmd
+            }
+          }
+          END {
+            pick = (child_cmd != "") ? child_cmd : agy_cmd
+            if (length(pick) > 60) pick = substr(pick, 1, 57) "..."
+            printf "%d\t%s\n", cpu, pick
+          }
+        ')"
+        IFS=$'\t' read -r total_cpu active_cmd <<< "$parsed"
+        total_cpu="${total_cpu:-0}"
+        if [[ -n "$active_cmd" ]]; then
+          parts+=("running: ${active_cmd}")
+        fi
+        if [[ -n "$prev_cpu" && "$total_cpu" == "$prev_cpu" ]]; then
+          idle_secs="$(( idle_secs + interval ))"
+        else
+          idle_secs=0
+        fi
+        prev_cpu="$total_cpu"
+        if (( idle_secs == 0 )); then
+          parts+=("CPU: active")
+        elif (( idle_secs >= 120 )); then
+          parts+=("CPU: IDLE ($(_factory_format_duration "$idle_secs")) (!)")
+        else
+          parts+=("CPU: idle ($(_factory_format_duration "$idle_secs"))")
+        fi
+      fi
+    fi
+
+    if [[ "$role" != "review" && -d "${workdir}/.git" ]]; then
+      local commits=0 dirty=0
+      if [[ -n "$base_sha" ]]; then
+        commits="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git -C "$workdir" rev-list --count "${base_sha}..HEAD" 2>/dev/null || echo 0)"
+      fi
+      dirty="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git -C "$workdir" status --porcelain -uall 2>/dev/null | wc -l | tr -d ' ')"
+      parts+=("worktree: +${commits} commits, ${dirty} dirty")
+    fi
+
+    if [[ -r /sys/fs/cgroup/pids.current && -r /sys/fs/cgroup/pids.max ]]; then
+      local pids_cur pids_max pct
+      pids_cur="$(tr -d '[:space:]' < /sys/fs/cgroup/pids.current 2>/dev/null || true)"
+      pids_max="$(tr -d '[:space:]' < /sys/fs/cgroup/pids.max 2>/dev/null || true)"
+      if [[ "$pids_cur" =~ ^[0-9]+$ && "$pids_max" =~ ^[1-9][0-9]*$ ]]; then
+        pct="$(( pids_cur * 100 / pids_max ))"
+        if (( pct >= 80 )); then
+          parts+=("threads: ${pids_cur}/${pids_max} (!)")
+        else
+          parts+=("threads: ${pids_cur}/${pids_max}")
+        fi
+      fi
+    fi
+
+    local summary="" p
+    for p in "${parts[@]}"; do
+      if [[ -z "$summary" ]]; then
+        summary="$p"
+      else
+        summary="${summary} | ${p}"
+      fi
+    done
+    if [[ -n "$summary" ]]; then
+      printf '[factory-%s %s/%s] %s\n' "$role" "$elapsed_fmt" "$timeout_label" "$summary" >&2
+    else
+      printf '[factory-%s %s/%s] running...\n' "$role" "$elapsed_fmt" "$timeout_label" >&2
+    fi
+  done
+}
+
 factory_run_role() {
   local role="$1"
   local model="$2"
   local prompt="$3"
   local log_file="${4:-}"
   local workdir="${5:-$PWD}"
-  local stage_user author_label
+  local stage_user author_label abs_workdir hb_base_sha hb_pid="" rc=0
 
   stage_user="$(factory_stage_user_for_role "$role")" || return 1
   case "$role" in
@@ -678,7 +812,14 @@ factory_run_role() {
     wiki)   author_label="Factory Wiki" ;;
   esac
 
+  abs_workdir="$(cd "$workdir" && pwd)"
+  hb_base_sha="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git -C "$abs_workdir" rev-parse HEAD 2>/dev/null || true)"
+
   if ! factory_uid_isolation_enabled; then
+    if [[ "${FACTORY_HEARTBEAT_INTERVAL:-}" =~ ^[1-9][0-9]*$ ]]; then
+      _factory_heartbeat_loop "$role" "$stage_user" "$abs_workdir" "$hb_base_sha" "0" "$FACTORY_HEARTBEAT_INTERVAL" &
+      hb_pid=$!
+    fi
     if [[ -n "$log_file" ]]; then
       FACTORY_ROLE="$role" \
       GIT_AUTHOR_NAME="${author_label} (${model})" \
@@ -686,20 +827,22 @@ factory_run_role() {
       GIT_COMMITTER_NAME="${author_label} (${model})" \
       GIT_COMMITTER_EMAIL="factory-${role}@local" \
         factory_run_agent "$model" "$prompt" \
-        | tee "$log_file"
+        | tee "$log_file" || rc=$?
     else
       FACTORY_ROLE="$role" \
       GIT_AUTHOR_NAME="${author_label} (${model})" \
       GIT_AUTHOR_EMAIL="factory-${role}@local" \
       GIT_COMMITTER_NAME="${author_label} (${model})" \
       GIT_COMMITTER_EMAIL="factory-${role}@local" \
-        factory_run_agent "$model" "$prompt"
+        factory_run_agent "$model" "$prompt" || rc=$?
     fi
-    return $?
+    if [[ -n "$hb_pid" ]]; then
+      kill "$hb_pid" 2>/dev/null || true
+      wait "$hb_pid" 2>/dev/null || true
+    fi
+    return "$rc"
   fi
 
-  local abs_workdir
-  abs_workdir="$(cd "$workdir" && pwd)"
   factory_prepare_stage_perms "$abs_workdir" "$role"
 
   local handoff_dir
@@ -733,11 +876,20 @@ factory_run_role() {
     stage_cmd+=(--index-file "${abs_workdir}/.git/stage-index/index")
   fi
 
-  local rc=0
+  if [[ "${FACTORY_HEARTBEAT_INTERVAL:-}" =~ ^[1-9][0-9]*$ ]]; then
+    _factory_heartbeat_loop "$role" "$stage_user" "$abs_workdir" "$hb_base_sha" "1" "$FACTORY_HEARTBEAT_INTERVAL" &
+    hb_pid=$!
+  fi
+
   if [[ -n "$log_file" ]]; then
     "${stage_cmd[@]}" | tee "$log_file" || rc=$?
   else
     "${stage_cmd[@]}" || rc=$?
+  fi
+
+  if [[ -n "$hb_pid" ]]; then
+    kill "$hb_pid" 2>/dev/null || true
+    wait "$hb_pid" 2>/dev/null || true
   fi
 
   rm -rf "$handoff_dir"

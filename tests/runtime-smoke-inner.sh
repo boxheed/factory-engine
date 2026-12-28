@@ -368,6 +368,30 @@ CRASH_EOF
   git -C /workspace checkout -- docs/wiki
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" seed-wiki.sh >/dev/null
   git -C /workspace checkout -- docs/wiki
+  # Multi-UID heartbeat telemetry check
+  cat <<'HBWIKI_EOF' > "${SMOKE_STUB_DIR}/agy-wiki-slow"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "models" ]]; then
+  cat <<'MODELS'
+gemini-4-hydrogen-high        Gemini 4 Hydrogen High
+MODELS
+  exit 0
+fi
+test "$(id -un)" = "factory-wiki"
+sleep 2
+printf '\n- [2026-01-01T00:00:00Z] HEARTBEAT test\n' >> docs/wiki/log.md
+HBWIKI_EOF
+  chmod 0755 "${SMOKE_STUB_DIR}/agy-wiki-slow"
+  HB_SMOKE_ERR="/tmp/hb-smoke.err"
+  FACTORY_ISOLATE_UID=1 FACTORY_HEARTBEAT_INTERVAL=1 AGY_BIN="${SMOKE_STUB_DIR}/agy-wiki-slow" seed-wiki.sh >/dev/null 2>"$HB_SMOKE_ERR"
+  grep -qF "[factory-wiki " "$HB_SMOKE_ERR"
+  grep -qF "running:" "$HB_SMOKE_ERR"
+  grep -qF "CPU:" "$HB_SMOKE_ERR"
+  grep -qF "worktree:" "$HB_SMOKE_ERR"
+  grep -qF "threads:" "$HB_SMOKE_ERR"
+  rm -f "$HB_SMOKE_ERR"
+  git -C /workspace checkout -- docs/wiki
   export-outbox.sh --name smoke-export >/dev/null
   test -f /outbox/smoke-export.bundle
 

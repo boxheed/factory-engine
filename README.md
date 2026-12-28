@@ -175,6 +175,7 @@ Manual checklist:
 | `FACTORY_AUTH_COPY_PATHS` | `.gemini/antigravity-cli:.gemini/oauth_creds.json:.gemini/google_accounts.json:.config/antigravity` | Colon-separated `$HOME`-relative auth files/dirs copied into each stage's ephemeral `HOME` (customization dirs and keys skipped). |
 | `FACTORY_STAGE_TIMEOUT` | `60m` | Wall-clock limit per non-interactive agent stage (build, QA, review, wiki). Uses GNU `timeout` syntax; `0` or empty disables. |
 | `FACTORY_STAGE_KILL_GRACE` | `30s` | Grace period after `SIGTERM` before a timed-out agent is `SIGKILL`ed. |
+| `FACTORY_HEARTBEAT_INTERVAL` | `30` | Periodic `stderr` progress heartbeat interval (seconds) during agent stages showing active command, CPU idle state, worktree activity, and cgroup thread count (`0` or empty disables). |
 | `FACTORY_MAX_ATTEMPTS` | `3` | Default attempt limit per `run-wo.sh` invocation (overridable via `--max-attempts N`). |
 | `DEFAULT_BRANCH` | `main` | When unset, `ship-wo.sh` ships to the active checked-out branch matching the Work Order's verified `Base-Branch` (e.g. `develop` or `main`). Set explicitly to pin the required branch for `ship-wo.sh`; also used as `setup-workspace.sh`'s detached-HEAD fallback. |
 | `VERIFY_CMD` | `./scripts/verify.sh` | Deterministic sensor command executed by `run-wo.sh`. |
