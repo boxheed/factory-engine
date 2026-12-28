@@ -27,7 +27,7 @@
     "--cap-add=SETUID",
     "--cap-add=SETGID",
     "--cap-add=AUDIT_WRITE",
-    "--pids-limit=512"
+    "--pids-limit=2048"
   ],
   "postStartCommand": "/opt/factory/bin/setup-workspace.sh /repo /workspace",
   "containerEnv": {

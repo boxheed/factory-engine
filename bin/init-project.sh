@@ -557,7 +557,7 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ -x ./gradlew ]]; then
-  ./gradlew check
+  ./gradlew --no-daemon check
 elif [[ -f pom.xml ]]; then
   mvn -q test
 else

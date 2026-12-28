@@ -63,7 +63,7 @@ docker run --rm --user root \
   --cap-add=SETUID \
   --cap-add=SETGID \
   --cap-add=AUDIT_WRITE \
-  --pids-limit=512 \
+  --pids-limit=2048 \
   "$IMAGE_RUNTIME" \
   sh -c 'touch /tmp/ide-probe.sh && chown vscode: /tmp/ide-probe.sh'
 
@@ -73,7 +73,7 @@ docker run --rm \
   --cap-add=SETUID \
   --cap-add=SETGID \
   --cap-add=AUDIT_WRITE \
-  --pids-limit=512 \
+  --pids-limit=2048 \
   -v "${ENGINE_ROOT}:/opt/factory:ro" \
   -v "${SAMPLE_REPO}:/repo:ro" \
   "$IMAGE_RUNTIME" \
