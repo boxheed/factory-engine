@@ -409,6 +409,10 @@ factory_prepare_clone_git_perms() {
   local git_dir="${clone_dir}/.git"
   [[ -d "$git_dir" ]] || return 0
 
+  # Recover from any prior interrupted/crashed stage: sync leftover stage-index/index
+  # back into .git/index and remove stage-index so recreation produces orchestrator-owned files.
+  factory_sync_clone_index "$clone_dir"
+
   # Keep immutable git control files owned by orchestrator and non-writable to stages
   local f
   for f in "${git_dir}/config" "${git_dir}/HEAD" "${git_dir}/packed-refs"; do
@@ -446,6 +450,8 @@ factory_prepare_clone_git_perms() {
   chgrp "$stage_user" "${git_dir}/refs/heads/feat"
   chmod 2775 "${git_dir}/refs/heads/feat"
 
+  rm -f "${git_dir}/refs/heads/feat/"*.lock
+
   local ref_file tmp_ref
   for ref_file in "${git_dir}/refs/heads/feat/"*; do
     [[ -f "$ref_file" && ! -L "$ref_file" ]] || continue
@@ -457,7 +463,7 @@ factory_prepare_clone_git_perms() {
     chmod 0664 "$ref_file"
   done
 
-  rm -rf "${git_dir}/logs" "${git_dir}/COMMIT_EDITMSG"
+  rm -rf "${git_dir}/logs" "${git_dir}/COMMIT_EDITMSG" "${git_dir}/stage-index"
   mkdir -p "${git_dir}/stage-index"
   cp -f "${git_dir}/index" "${git_dir}/stage-index/index"
   chgrp -R "$stage_user" "${git_dir}/stage-index"
@@ -468,11 +474,16 @@ factory_prepare_clone_git_perms() {
 factory_sync_clone_index() {
   local clone_dir="$1"
   local git_dir="${clone_dir}/.git"
-  if [[ -f "${git_dir}/stage-index/index" ]]; then
-    cp -f "${git_dir}/stage-index/index" "${git_dir}/index"
-    chmod 0644 "${git_dir}/index"
+  local stage_index_dir="${git_dir}/stage-index"
+  local stage_index_file="${stage_index_dir}/index"
+  if [[ -d "$stage_index_dir" && ! -L "$stage_index_dir" && -f "$stage_index_file" && ! -L "$stage_index_file" ]]; then
+    local tmp_index
+    tmp_index="$(mktemp "${git_dir}/index.tmp.XXXXXX")"
+    cp -f "$stage_index_file" "$tmp_index"
+    chmod 0644 "$tmp_index"
+    mv -f "$tmp_index" "${git_dir}/index"
   fi
-  rm -rf "${git_dir}/stage-index" "${git_dir}/COMMIT_EDITMSG"
+  rm -rf "$stage_index_dir" "${git_dir}/COMMIT_EDITMSG"
 }
 
 factory_prepare_stage_perms() {

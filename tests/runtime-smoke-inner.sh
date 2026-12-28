@@ -194,9 +194,17 @@ case "${FACTORY_ROLE:-}" in
     printf 'poison\n' > "${HOME}/.gemini/poison.md"
 
     mkdir -p src
-    printf 'export const ok = true;\n' > src/smoke-uid.js
-    git add src/smoke-uid.js
-    git commit -q -m "feat(app): implement smoke uid"
+    if [[ -f src/crashed-commit.js ]]; then
+      test -z "$(git status --porcelain)"
+      test ! -e .git/refs/heads/feat/wo-001-smoke-uid.lock
+      printf 'export const resumed = true;\n' > src/smoke-uid-resumed.js
+      git add src/smoke-uid-resumed.js
+      git commit -q -m "feat(app): resumed after crash"
+    else
+      printf 'export const ok = true;\n' > src/smoke-uid.js
+      git add src/smoke-uid.js
+      git commit -q -m "feat(app): implement smoke uid"
+    fi
     ;;
   qa)
     test "$(id -un)" = "factory-qa"
@@ -209,10 +217,17 @@ case "${FACTORY_ROLE:-}" in
     assert_eacces .git/config
     assert_eacces /outbox/probe
     mkdir -p tests/acceptance
-    printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/smoke-uid.sh
-    chmod +x tests/acceptance/smoke-uid.sh
-    git add tests/acceptance/smoke-uid.sh
-    git commit -q -m "test(qa): add smoke uid test"
+    if [[ -f tests/acceptance/smoke-uid.sh ]]; then
+      printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/smoke-uid-resumed.sh
+      chmod +x tests/acceptance/smoke-uid-resumed.sh
+      git add tests/acceptance/smoke-uid-resumed.sh
+      git commit -q -m "test(qa): add resumed smoke uid test"
+    else
+      printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/smoke-uid.sh
+      chmod +x tests/acceptance/smoke-uid.sh
+      git add tests/acceptance/smoke-uid.sh
+      git commit -q -m "test(qa): add smoke uid test"
+    fi
     echo "VERDICT: PASS"
     ;;
   review)
@@ -280,6 +295,58 @@ chmod 0755 "${SMOKE_STUB_DIR}/agy"
     echo "ERROR: /tmp/factory-review-logs-* directory leaked after run-wo.sh" >&2
     exit 1
   fi
+
+  # Regression test: simulate an interrupted factory-build run that replaced
+  # .git/stage-index/index (now owned by factory-build) and left a stale ref lockfile
+  # before factory_sync_clone_index could run, then resume run-wo.sh without --fresh.
+  cat <<'CRASH_EOF' > "${SMOKE_STUB_DIR}/agy-crash"
+#!/usr/bin/env bash
+set -euo pipefail
+test "$(id -un)" = "factory-build"
+mkdir -p src
+printf 'export const crashed = true;\n' > src/crashed-commit.js
+git add src/crashed-commit.js
+git commit -q -m "feat(app): commit before simulated crash"
+touch .git/refs/heads/feat/wo-001-smoke-uid.lock
+CRASH_EOF
+  chmod 0755 "${SMOKE_STUB_DIR}/agy-crash"
+  (
+    export FACTORY_ISOLATE_UID=1
+    # shellcheck disable=SC1091
+    source /opt/factory/lib/common.sh
+    wt="/workspace/.worktrees/wo-001-smoke-uid"
+    factory_prepare_stage_perms "$wt" build
+    crash_handoff="$(factory_stage_prepare_handoff build "simulate mid-stage crash")"
+    sudo -n -u factory-build /usr/local/libexec/factory/run-stage \
+      --role build \
+      --model gemini-pro-orchestrator-neon \
+      --workdir "$wt" \
+      --handoff "$crash_handoff" \
+      --prompt-file "${crash_handoff}/prompt.txt" \
+      --author-name "Factory Build (crash-sim)" \
+      --author-email "factory-build@local" \
+      --agy-bin "${SMOKE_STUB_DIR}/agy-crash" \
+      --index-file "${wt}/.git/stage-index/index"
+    rm -rf "$crash_handoff"
+    # Deliberately omit factory_sync_clone_index to simulate container/process crash.
+  )
+  test -f /workspace/.worktrees/wo-001-smoke-uid/.git/stage-index/index
+  test "$(stat -c '%U' /workspace/.worktrees/wo-001-smoke-uid/.git/stage-index/index)" = "factory-build"
+  test -f /workspace/.worktrees/wo-001-smoke-uid/.git/refs/heads/feat/wo-001-smoke-uid.lock
+
+  FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" run-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
+  test ! -e /workspace/.worktrees/wo-001-smoke-uid/.git/stage-index
+  test ! -e /workspace/.worktrees/wo-001-smoke-uid/.git/refs/heads/feat/wo-001-smoke-uid.lock
+  git -C /workspace/.worktrees/wo-001-smoke-uid log --format=%s | grep -qxF "feat(app): commit before simulated crash"
+  git -C /workspace/.worktrees/wo-001-smoke-uid log --format=%s | grep -qxF "feat(app): resumed after crash"
+  test -f /workspace/.worktrees/.logs/wo-001-smoke-uid/trailers.txt.hmac
+  for leaked_glob in "/tmp/factory-retry-build-*" "/tmp/factory-retry-qa-*" "/tmp/factory-review-logs-*"; do
+    if compgen -G "$leaked_glob" >/dev/null; then
+      echo "ERROR: ${leaked_glob} directory leaked after resumed run-wo.sh" >&2
+      exit 1
+    fi
+  done
+
   clean-wo.sh --list | grep -qF "wo-001-smoke-uid"
   FACTORY_ISOLATE_UID=1 clean-wo.sh --yes --delete-branch wo-001-smoke-uid >/dev/null
   test ! -d /workspace/.worktrees/wo-001-smoke-uid

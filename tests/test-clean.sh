@@ -356,4 +356,62 @@ else
   fail "run-wo.sh --fresh unexpectedly retained rotated *.prev.log"
 fi
 
+# --- Test 9: factory_sync_clone_index recovers valid stage index and rejects symlinks ---
+TMP_SYNC="$(make_temp_dir)"
+PROJ_SYNC="${TMP_SYNC}/proj"
+OUTSIDE_INDEX="${TMP_SYNC}/outside.index"
+make_clean_project "$PROJ_SYNC"
+printf 'not-a-real-index\n' > "$OUTSIDE_INDEX"
+
+# Case A: regular stage-index/index with a staged file is synced back atomically
+mkdir -p "${PROJ_SYNC}/.git/stage-index"
+cp -f "${PROJ_SYNC}/.git/index" "${PROJ_SYNC}/.git/stage-index/index"
+printf 'staged content\n' > "${PROJ_SYNC}/staged.txt"
+GIT_INDEX_FILE="${PROJ_SYNC}/.git/stage-index/index" git -C "$PROJ_SYNC" add staged.txt
+printf 'commit msg\n' > "${PROJ_SYNC}/.git/COMMIT_EDITMSG"
+
+(
+  # shellcheck source=lib/common.sh
+  source "${ENGINE_ROOT}/lib/common.sh"
+  factory_sync_clone_index "$PROJ_SYNC"
+)
+
+if [[ ! -e "${PROJ_SYNC}/.git/stage-index" && ! -e "${PROJ_SYNC}/.git/COMMIT_EDITMSG" ]]; then
+  pass "factory_sync_clone_index removed stage-index and COMMIT_EDITMSG"
+else
+  fail "factory_sync_clone_index left stage-index or COMMIT_EDITMSG behind"
+fi
+SYNC_STATUS="$(git -C "$PROJ_SYNC" status --porcelain)"
+assert_contains "$SYNC_STATUS" "A  staged.txt" "factory_sync_clone_index synced staged file into .git/index"
+
+# Case B: symlink at stage-index/index pointing outside the clone is NOT copied
+ORIG_INDEX_SUM="$(cksum < "${PROJ_SYNC}/.git/index")"
+mkdir -p "${PROJ_SYNC}/.git/stage-index"
+ln -s "$OUTSIDE_INDEX" "${PROJ_SYNC}/.git/stage-index/index"
+(
+  # shellcheck source=lib/common.sh
+  source "${ENGINE_ROOT}/lib/common.sh"
+  factory_sync_clone_index "$PROJ_SYNC"
+)
+NEW_INDEX_SUM="$(cksum < "${PROJ_SYNC}/.git/index")"
+if [[ ! -e "${PROJ_SYNC}/.git/stage-index" && "$ORIG_INDEX_SUM" == "$NEW_INDEX_SUM" ]]; then
+  pass "factory_sync_clone_index rejected symlinked stage-index/index and cleaned it up"
+else
+  fail "factory_sync_clone_index mishandled symlinked stage-index/index"
+fi
+
+# Case C: symlinked stage-index directory is NOT traversed or copied
+ln -s "${TMP_SYNC}" "${PROJ_SYNC}/.git/stage-index"
+(
+  # shellcheck source=lib/common.sh
+  source "${ENGINE_ROOT}/lib/common.sh"
+  factory_sync_clone_index "$PROJ_SYNC"
+)
+SYM_DIR_INDEX_SUM="$(cksum < "${PROJ_SYNC}/.git/index")"
+if [[ ! -L "${PROJ_SYNC}/.git/stage-index" && -f "$OUTSIDE_INDEX" && "$ORIG_INDEX_SUM" == "$SYM_DIR_INDEX_SUM" ]]; then
+  pass "factory_sync_clone_index rejected symlinked stage-index dir without affecting target"
+else
+  fail "factory_sync_clone_index mishandled symlinked stage-index dir"
+fi
+
 finish_tests "test-clean"
