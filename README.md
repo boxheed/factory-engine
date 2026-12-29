@@ -73,10 +73,13 @@ For the full threat model, UID/Git permission matrix, container capability harde
 Use the unified `factory` CLI (or call the underlying `bin/*.sh` scripts directly). Work Order commands (`run`, `ship`, `clean`, `logs`, `diff`, `approve`, `plan --resume`) accept full paths, short IDs (`1`, `001`, `wo-1`), unique slug substrings (`csv`), branch names (`feat/wo-001-...`), `-`/`@last`, or no argument (auto-selecting when unambiguous).
 
 ```bash
-factory                  # status dashboard: branch sync, active WOs, outbox, suggested next step
+factory                  # status dashboard: branch sync, active WOs, outbox, suggested next step (--json, --all)
 factory next             # show and confirm the next recommended workflow command (--dry-run, -y)
 factory logs 1           # inspect failing/latest stage log (or: factory logs 1 qa --prev / -f)
 factory diff 1 --stat    # inspect WO branch diff without starting ship-wo.sh
+factory shell 1          # open a subshell inside .worktrees/<slug> (--path, -- <cmd...>)
+factory unship           # safely undo the last local ship before pulling onto host (--dry-run, -y)
+factory stats            # summarize metrics/run-log.md (--last N, --json)
 ```
 
 State-aware Bash tab completion is auto-sourced in new container builds (`.devcontainer/Dockerfile`). In an already-running container, enable it immediately with:
@@ -100,7 +103,7 @@ source /opt/factory/completions/factory.bash
    ```bash
    factory run --compact 1    # or: run-wo.sh [--dry-run] [--ship] [--compact|-q|--verbose] 1
    ```
-   By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. It also checkpoints passed stages in `.worktrees/.logs/<slug>/stage.state`: after a QA or Review timeout/crash (or uncommitted-QA exit), re-running `run-wo.sh` automatically resumes at `[3/4] QA` or `[4/4] REVIEW` without re-running already-passed stages (preserving in-scope `tests/acceptance/` drafts for QA). Use `--compact` (`-q` / `FACTORY_COMPACT=1`) to write full transcripts to logs while showing only headers, heartbeats, verdicts, and failure tails; `--dry-run` for a zero-token pre-flight check; `--ship` to hand off into `ship-wo.sh` on pass; `--max-attempts N` to override retry limits; or `--fresh` to wipe the worktree, checkpoint, and logs and restart cleanly from Attempt 1.
+   By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. It also checkpoints passed stages in `.worktrees/.logs/<slug>/stage.state`: after a QA or Review timeout/crash (or uncommitted-QA exit), re-running `run-wo.sh` automatically resumes at `[3/4] QA` or `[4/4] REVIEW` without re-running already-passed stages (preserving in-scope `tests/acceptance/` drafts for QA). Use `--from verify|qa|review` to re-run from a later stage after a manual worktree fix or post-rebuild HMAC key rotation; `--compact` (`-q` / `FACTORY_COMPACT=1`) to write full transcripts to logs while showing only headers, heartbeats, verdicts, and failure tails; `--dry-run` for a zero-token pre-flight check; `--ship` to hand off into `ship-wo.sh` on pass; `--max-attempts N` to override retry limits; or `--fresh` to wipe the worktree, checkpoint, and logs and restart cleanly from Attempt 1.
 4. **Ship locally and pull onto your host:**
    ```bash
    factory ship 1             # or: ship-wo.sh (auto-selects when one verified WO is ready)

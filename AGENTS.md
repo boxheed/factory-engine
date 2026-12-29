@@ -5,7 +5,7 @@
 ## Repository Map
 
 - `lib/common.sh` — Single source of truth for config defaults, `FACTORY_PROTECTED_PATHS`, `factory_guard_git`, per-stage UID permissions, and HMAC helpers.
-- `bin/` — Unified front-door CLI (`factory` — `status`, `next`, `logs`, `diff`, and wrappers) and orchestration CLIs (`init-project.sh`, `upgrade-project.sh`, `pull-outbox.sh`, `export-outbox.sh`, `setup-container.sh`, `setup-workspace.sh`, `sync-from-host.sh`, `plan-wo.sh`, `run-wo.sh`, `clean-wo.sh`, `ship-wo.sh`, `seed-wiki.sh`, `lint-wiki.sh`, `check-updates.sh`).
+- `bin/` — Unified front-door CLI (`factory` — `status`, `next`, `logs`, `diff`, `shell`, `unship`, `stats`, and wrappers) and orchestration CLIs (`init-project.sh`, `upgrade-project.sh`, `pull-outbox.sh`, `export-outbox.sh`, `setup-container.sh`, `setup-workspace.sh`, `sync-from-host.sh`, `plan-wo.sh`, `run-wo.sh`, `clean-wo.sh`, `ship-wo.sh`, `seed-wiki.sh`, `lint-wiki.sh`, `check-updates.sh`).
 - `completions/` — State-aware Pure Bash tab completion (`completions/factory.bash`).
 - `githooks/pre-commit` — System-wide `core.hooksPath` hook enforcing `FACTORY_ROLE` path bounds.
 - `skills/*/SKILL.md` — First-party Ring-0 skills (`factory-plan`, `factory-build`, `factory-qa`, `factory-review`, `factory-onboard`).

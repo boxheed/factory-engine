@@ -11,15 +11,18 @@ show_help() {
 Usage: factory [command] [args...]
 
 Daily Workflow (inside container):
-  status [--all]         Show branch sync state, Work Orders, outbox bundles, and next step (default)
-  next [--dry-run] [-y]  Show and optionally run the recommended next workflow step
-  plan [flags] <slug>    Create & plan a Work Order (supports --resume, --approve, --run, -y)
-  approve [wo]           Approve and commit an existing Draft Work Order
-  run [flags] [wo]       Run Build -> Verify -> QA -> Review (accepts ID, slug, -/@last, or omit)
-  ship [flags] [wo]      Human-gated review, merge, wiki compile & bundle export
-  logs [wo] [stage]      Inspect Work Order logs (build|verify|qa|review|trailers; --prev, -f)
-  diff [wo] [--stat]     Inspect Work Order branch diff without starting ship-wo.sh
-  clean [flags] [wo]     List or clean worktrees, logs, branches, or caches
+  status [--all] [--json]  Show branch sync, Work Orders, outbox bundles & next step (default)
+  next [--dry-run] [-y]    Show and optionally run the recommended next workflow step
+  plan [flags] <slug>      Create & plan a Work Order (supports --resume, --approve, --run, -y)
+  approve [wo]             Approve and commit an existing Draft Work Order
+  run [flags] [wo]         Run Build -> Verify -> QA -> Review (supports --from, --compact, --dry-run, --ship)
+  ship [flags] [wo]        Human-gated review, merge, wiki compile & bundle export
+  shell [wo] [--path]      Open a subshell inside a Work Order worktree (or -- <cmd...>)
+  unship [--dry-run] [-y]  Safely undo the last local ship before pulling onto the host
+  stats [--last N] [--json] Summarize metrics/run-log.md (first-pass rate, avg durations, recent runs)
+  logs [wo] [stage]        Inspect Work Order logs (build|verify|qa|review|trailers; --prev, -f)
+  diff [wo] [--stat]       Inspect Work Order branch diff without starting ship-wo.sh
+  clean [flags] [wo]       List or clean worktrees, logs, branches, or caches
 
 Sync, Wiki & Upkeep:
   sync [branch]          Fast-forward workspace branch from read-only host remote
@@ -114,7 +117,7 @@ case "$CMD" in
         ;;
     esac
     ;;
-  status|next|logs|diff)
+  status|next|logs|diff|shell|unship|stats)
     ;;
   *)
     echo "Error: Unknown command '${CMD}'." >&2
@@ -146,6 +149,10 @@ wo_status_display() {
   fi
   if factory_wo_is_verified "$REPO_ROOT" "$wo_file"; then
     printf 'Verified (ready to ship)\n'
+    return 0
+  fi
+  if factory_wo_has_stale_hmac "$REPO_ROOT" "$wo_file"; then
+    printf 'Verified (HMAC key rotated)\n'
     return 0
   fi
   cp="$(factory_wo_checkpoint_stage "$REPO_ROOT" "$slug")"
@@ -209,6 +216,15 @@ compute_next_action() {
     fi
   done
 
+  # 2b. Verified WO whose HMAC key rotated after a container rebuild
+  for wo in "${all_wos[@]}"; do
+    if factory_wo_has_stale_hmac "$REPO_ROOT" "$wo"; then
+      NEXT_DISPLAY="factory run $(wo_short_num "$wo") --from review"
+      NEXT_CMD_ARR=("${SCRIPT_DIR}/run-wo.sh" --from review "$wo")
+      return 0
+    fi
+  done
+
   # 3. Checkpointed WO (stage.state)
   for wo in "${all_wos[@]}"; do
     slug="$(factory_wo_slug "$wo")"
@@ -250,16 +266,21 @@ compute_next_action() {
 }
 
 cmd_status() {
-  local show_all=false
+  local show_all=false json_mode=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --all)
         show_all=true
         shift
         ;;
+      --json)
+        json_mode=true
+        shift
+        ;;
       -h|--help)
-        echo "Usage: factory status [--all]"
-        echo "  --all  Include Done Work Orders instead of summarizing them"
+        echo "Usage: factory status [--all] [--json]"
+        echo "  --all   Include Done Work Orders instead of summarizing them"
+        echo "  --json  Emit machine-readable JSON output"
         exit 0
         ;;
       *)
@@ -269,33 +290,126 @@ cmd_status() {
     esac
   done
 
-  local current_branch dirty_count sync_note counts ahead behind
+  if [[ "$json_mode" == true ]] && ! command -v jq >/dev/null 2>&1; then
+    echo "Error: --json requires 'jq' to be installed." >&2
+    exit 1
+  fi
+
+  local current_branch dirty_count sync_note counts ahead=0 behind=0 host_configured=false host_state="none"
   current_branch="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")"
   dirty_count="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
   sync_note="no host remote"
   if [[ "$current_branch" != "HEAD" ]] \
     && GIT_OPTIONAL_LOCKS=0 factory_guard_git show-ref --verify --quiet "refs/remotes/host/${current_branch}"; then
+    host_configured=true
     counts="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git rev-list --left-right --count "${current_branch}...host/${current_branch}" 2>/dev/null || echo "0 0")"
     read -r ahead behind <<< "$counts"
     if (( ahead == 0 && behind == 0 )); then
+      host_state="up-to-date"
       sync_note="up to date with host/${current_branch}"
     elif (( ahead > 0 && behind == 0 )); then
+      host_state="ahead"
       sync_note="${ahead} ahead of host/${current_branch}"
     elif (( ahead == 0 && behind > 0 )); then
+      host_state="behind"
       sync_note="${behind} behind host/${current_branch} (run 'factory sync')"
     else
+      host_state="diverged"
       sync_note="${ahead} ahead, ${behind} behind host/${current_branch} (diverged)"
     fi
   fi
 
-  echo "$(factory_style bold "=== Factory Status ===")"
-  echo "Branch: ${current_branch} (${sync_note}, ${dirty_count} dirty)"
-
   local -a all_wos=()
-  local wo status label id done_count=0 active_count=0 label_style
+  local wo status label id slug cp attempts done_count=0 active_count=0 label_style stale_hmac_found=false
+  local is_verified=false is_stale=false
   while IFS= read -r wo; do
     [[ -n "$wo" ]] && all_wos+=("$wo")
   done < <(_factory_list_wo_files "$REPO_ROOT")
+
+  local -a bundles=()
+  local b
+  if [[ -d "$FACTORY_OUTBOX_DIR" && -r "$FACTORY_OUTBOX_DIR" ]]; then
+    while IFS= read -r b; do
+      [[ -n "$b" ]] && bundles+=("$(basename "$b")")
+    done < <(find "$FACTORY_OUTBOX_DIR" -maxdepth 1 -type f -name '*.bundle' 2>/dev/null | sort)
+  fi
+
+  compute_next_action
+
+  if [[ "$json_mode" == true ]]; then
+    local -a wo_objs=()
+    local wo_json_item wos_json="[]" bundles_json="[]" next_json="null"
+    for wo in "${all_wos[@]}"; do
+      status="$(factory_wo_status "${REPO_ROOT}/${wo}")"
+      if [[ "$status" == "Done" && "$show_all" != true ]]; then
+        done_count=$((done_count + 1))
+        continue
+      fi
+      id="$(factory_wo_id "$wo")"
+      slug="$(factory_wo_slug "$wo")"
+      label="$(wo_status_display "$wo")"
+      cp="$(factory_wo_checkpoint_stage "$REPO_ROOT" "$slug")"
+      attempts=0
+      if [[ -f "${REPO_ROOT}/.worktrees/.logs/${slug}/attempts" ]]; then
+        attempts="$(tr -d '[:space:]' < "${REPO_ROOT}/.worktrees/.logs/${slug}/attempts" 2>/dev/null || echo 0)"
+        [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
+      fi
+      is_verified=false
+      is_stale=false
+      if factory_wo_is_verified "$REPO_ROOT" "$wo"; then
+        is_verified=true
+      elif factory_wo_has_stale_hmac "$REPO_ROOT" "$wo"; then
+        is_stale=true
+      fi
+      wo_json_item="$(jq -n \
+        --arg id "$id" \
+        --arg slug "$slug" \
+        --arg path "$wo" \
+        --arg status "${status:-unknown}" \
+        --arg state "$label" \
+        --argjson verified "$is_verified" \
+        --argjson stale_hmac "$is_stale" \
+        --arg checkpoint "$cp" \
+        --argjson attempts "$attempts" \
+        '{id: $id, slug: $slug, path: $path, status: $status, state: $state, verified: $verified, stale_hmac: $stale_hmac, checkpoint: $checkpoint, attempts: $attempts}')"
+      wo_objs+=("$wo_json_item")
+    done
+    if (( ${#wo_objs[@]} > 0 )); then
+      wos_json="$(printf '%s\n' "${wo_objs[@]}" | jq -s '.')"
+    fi
+    if (( ${#bundles[@]} > 0 )); then
+      bundles_json="$(printf '%s\n' "${bundles[@]}" | jq -R -s 'split("\n") | map(select(length > 0))')"
+    fi
+    if [[ -n "$NEXT_DISPLAY" ]]; then
+      local cmd_json
+      cmd_json="$(printf '%s\n' "${NEXT_CMD_ARR[@]}" | jq -R -s 'split("\n") | map(select(length > 0))')"
+      next_json="$(jq -n --arg display "$NEXT_DISPLAY" --argjson command "$cmd_json" '{display: $display, command: $command}')"
+    fi
+    jq -n \
+      --arg branch "$current_branch" \
+      --argjson dirty "$dirty_count" \
+      --argjson host_configured "$host_configured" \
+      --argjson host_ahead "$ahead" \
+      --argjson host_behind "$behind" \
+      --arg host_state "$host_state" \
+      --argjson work_orders "$wos_json" \
+      --argjson done_count "$done_count" \
+      --argjson outbox_bundles "$bundles_json" \
+      --argjson next "$next_json" \
+      '{
+        branch: $branch,
+        dirty: $dirty,
+        host: {configured: $host_configured, ahead: $host_ahead, behind: $host_behind, state: $host_state},
+        work_orders: $work_orders,
+        done_count: $done_count,
+        outbox_bundles: $outbox_bundles,
+        next: $next
+      }'
+    return 0
+  fi
+
+  echo "$(factory_style bold "=== Factory Status ===")"
+  echo "Branch: ${current_branch} (${sync_note}, ${dirty_count} dirty)"
 
   echo ""
   echo "$(factory_style bold "Work Orders:")"
@@ -311,6 +425,7 @@ cmd_status() {
       id="$(factory_wo_id "$wo")"
       label="$(wo_status_display "$wo")"
       case "$label" in
+        "Verified (HMAC"*) label_style="yellow"; stale_hmac_found=true ;;
         "Verified"*) label_style="green" ;;
         "Paused"*|"Running"*|*"attempt"*) label_style="yellow" ;;
         "Approved"*|"In Progress"*) label_style="cyan" ;;
@@ -319,7 +434,7 @@ cmd_status() {
       esac
       printf '  %-8s %s %s\n' \
         "$id" \
-        "$(factory_style "$label_style" "$(printf '%-26s' "[${label}]")")" \
+        "$(factory_style "$label_style" "$(printf '%-28s' "[${label}]")")" \
         "$(factory_link "$wo")"
       active_count=$((active_count + 1))
     done
@@ -330,22 +445,19 @@ cmd_status() {
     fi
   fi
 
-  if [[ -d "$FACTORY_OUTBOX_DIR" && -r "$FACTORY_OUTBOX_DIR" ]]; then
-    local -a bundles=()
-    local b
-    while IFS= read -r b; do
-      [[ -n "$b" ]] && bundles+=("$(basename "$b")")
-    done < <(find "$FACTORY_OUTBOX_DIR" -maxdepth 1 -type f -name '*.bundle' 2>/dev/null | sort)
-    if (( ${#bundles[@]} > 0 )); then
-      echo ""
-      echo "Outbox bundles (${FACTORY_OUTBOX_DIR}):"
-      for b in "${bundles[@]}"; do
-        echo "  ${b}"
-      done
-    fi
+  if [[ "$stale_hmac_found" == true ]]; then
+    echo ""
+    echo "$(factory_style yellow "Note: HMAC key rotated after rebuild — re-sign with 'factory run <n> --from review' (or bypass once with FACTORY_REQUIRE_HMAC=0 factory ship <n>).")"
   fi
 
-  compute_next_action
+  if (( ${#bundles[@]} > 0 )); then
+    echo ""
+    echo "Outbox bundles (${FACTORY_OUTBOX_DIR}):"
+    for b in "${bundles[@]}"; do
+      echo "  ${b}"
+    done
+  fi
+
   echo ""
   if [[ -n "$NEXT_DISPLAY" ]]; then
     echo "Suggested next step: ${NEXT_DISPLAY}  (${NEXT_CMD_ARR[*]})"
@@ -617,9 +729,381 @@ cmd_diff() {
   fi
 }
 
+cmd_shell() {
+  local wo_arg="" path_only=false
+  local -a shell_cmd=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--path)
+        path_only=true
+        shift
+        ;;
+      -h|--help)
+        echo "Usage: factory shell [work-order] [--path|-p] [-- <cmd...>]"
+        echo "  --path, -p   Print the worktree path instead of opening a subshell"
+        echo "  -- <cmd...>  Run a command inside the worktree and exit"
+        exit 0
+        ;;
+      --)
+        shift
+        shell_cmd=("$@")
+        break
+        ;;
+      -*)
+        echo "Error: Unknown option for shell: $1" >&2
+        exit 1
+        ;;
+      *)
+        if [[ -n "$wo_arg" ]]; then
+          echo "Error: Unexpected argument for shell: $1" >&2
+          exit 1
+        fi
+        wo_arg="$1"
+        shift
+        ;;
+    esac
+  done
+
+  local wo_file wo_slug wo_id wo_num wt_dir wt_branch wt_sha
+  wo_file="$(resolve_wo_with_dir_pref "$wo_arg" diff)"
+  wo_slug="$(factory_wo_slug "$wo_file")"
+  wo_id="$(factory_wo_id "$wo_file")"
+  wo_num="$(wo_short_num "$wo_file")"
+  wt_dir="${REPO_ROOT}/.worktrees/${wo_slug}"
+
+  if [[ ! -d "$wt_dir" || -L "$wt_dir" ]]; then
+    echo "Error: Worktree not found at .worktrees/${wo_slug}. Run 'factory run ${wo_num}' first." >&2
+    exit 1
+  fi
+
+  if [[ "$path_only" == true ]]; then
+    printf '%s\n' "$wt_dir"
+    return 0
+  fi
+
+  if (( ${#shell_cmd[@]} > 0 )); then
+    cd "$wt_dir"
+    exec "${shell_cmd[@]}"
+  fi
+
+  wt_branch="$(factory_guard_git -C "$wt_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")"
+  wt_sha="$(factory_guard_git -C "$wt_dir" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+  echo "$(factory_style bold "=== Worktree Shell: ${wo_id} ===")"
+  echo "  Path:   ${wt_dir}"
+  echo "  Branch: ${wt_branch} (${wt_sha})"
+  echo "  Tip:    After committing fixes, exit and run: factory run ${wo_num} --from verify"
+  cd "$wt_dir"
+  exec "${SHELL:-/bin/bash}"
+}
+
+cmd_unship() {
+  local dry_run=false assume_yes=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run)
+        dry_run=true
+        shift
+        ;;
+      -y|--yes)
+        assume_yes=true
+        shift
+        ;;
+      -h|--help)
+        echo "Usage: factory unship [--dry-run] [-y|--yes]"
+        echo "  --dry-run  Show the undo plan without modifying Git history or outbox"
+        echo "  -y, --yes  Proceed without confirmation prompt"
+        exit 0
+        ;;
+      *)
+        echo "Error: Unknown option for unship: $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  local last_ship_file="${REPO_ROOT}/.worktrees/.logs/.last-ship"
+  if [[ ! -f "$last_ship_file" || -L "$last_ship_file" ]]; then
+    echo "Error: No previous local ship recorded (${last_ship_file} not found)." >&2
+    exit 1
+  fi
+
+  local wo_id="" wo_slug="" branch_name="" target_branch="" pre_ship_sha="" verified_sha="" final_ship_sha="" bundle_path="" shipped_at=""
+  local key val
+  while IFS='=' read -r key val; do
+    case "$key" in
+      WO_ID) wo_id="$val" ;;
+      WO_SLUG) wo_slug="$val" ;;
+      BRANCH_NAME) branch_name="$val" ;;
+      TARGET_BRANCH) target_branch="$val" ;;
+      PRE_SHIP_SHA) pre_ship_sha="$val" ;;
+      VERIFIED_SHA) verified_sha="$val" ;;
+      FINAL_SHIP_SHA) final_ship_sha="$val" ;;
+      BUNDLE_PATH) bundle_path="$val" ;;
+      SHIPPED_AT) shipped_at="$val" ;;
+    esac
+  done < "$last_ship_file"
+
+  if [[ -z "$target_branch" || -z "$branch_name" || -z "$pre_ship_sha" || -z "$verified_sha" || -z "$final_ship_sha" ]]; then
+    echo "Error: Incomplete .last-ship metadata at ${last_ship_file}." >&2
+    exit 1
+  fi
+
+  local current_branch head_sha
+  current_branch="$(factory_guard_git rev-parse --abbrev-ref HEAD)"
+  if [[ "$current_branch" != "$target_branch" ]]; then
+    echo "Error: Switch to '${target_branch}' before running 'factory unship' (currently on '${current_branch}')." >&2
+    exit 1
+  fi
+  if [[ -n "$(factory_guard_git status --porcelain)" ]]; then
+    echo "Error: Working tree on '${target_branch}' has uncommitted changes. Commit or stash them first." >&2
+    exit 1
+  fi
+  head_sha="$(factory_guard_git rev-parse HEAD)"
+  if [[ "$head_sha" != "$final_ship_sha" ]]; then
+    echo "Error: '${target_branch}' HEAD (${head_sha:0:7}) no longer matches shipped commit (${final_ship_sha:0:7})." >&2
+    echo "New commits were made after shipping; refusing automatic reset." >&2
+    echo "Manual undo hint: git branch ${branch_name} ${verified_sha:0:7} && git reset --hard ${pre_ship_sha:0:7}" >&2
+    exit 1
+  fi
+  if factory_guard_git show-ref --verify --quiet "refs/remotes/host/${target_branch}" \
+    && factory_guard_git merge-base --is-ancestor "$final_ship_sha" "refs/remotes/host/${target_branch}" 2>/dev/null; then
+    echo "Error: ${wo_id} (${final_ship_sha:0:7}) is already present on 'host/${target_branch}'; refusing to unship." >&2
+    exit 1
+  fi
+  if ! factory_guard_git cat-file -e "${pre_ship_sha}^{commit}" 2>/dev/null \
+    || ! factory_guard_git cat-file -e "${verified_sha}^{commit}" 2>/dev/null; then
+    echo "Error: Required commits (${pre_ship_sha:0:7} / ${verified_sha:0:7}) are missing from the repository." >&2
+    exit 1
+  fi
+
+  echo "$(factory_style bold "=== Unship Plan: ${wo_id} (shipped ${shipped_at:-unknown}) ===")"
+  echo "  - Restore branch: ${branch_name} -> ${verified_sha:0:7}"
+  echo "  - Reset branch:   ${target_branch} -> ${pre_ship_sha:0:7} (from ${final_ship_sha:0:7})"
+  if [[ -n "$bundle_path" && -f "$bundle_path" && ! -L "$bundle_path" && -w "$bundle_path" ]]; then
+    echo "  - Remove bundle:  ${bundle_path}"
+  fi
+  echo "  - Clear record:   .worktrees/.logs/.last-ship"
+
+  if [[ "$dry_run" == true ]]; then
+    echo "  (Dry run — no changes made.)"
+    return 0
+  fi
+
+  if [[ "$assume_yes" != true ]]; then
+    local reply=""
+    read -r -p "Proceed with unship? [y/N] " reply || reply="n"
+    if [[ ! "$reply" =~ ^[Yy]$ ]]; then
+      echo "Aborted. Nothing was changed."
+      return 0
+    fi
+  fi
+
+  "$_FACTORY_GIT_BIN" branch -f "$branch_name" "$verified_sha"
+  "$_FACTORY_GIT_BIN" reset --hard --quiet "$pre_ship_sha"
+  if [[ -n "$bundle_path" && -f "$bundle_path" && ! -L "$bundle_path" && -w "$bundle_path" ]]; then
+    rm -f "$bundle_path"
+  fi
+  rm -f "$last_ship_file"
+
+  echo "$(factory_style green "=== Unshipped ${wo_id} from ${target_branch} ===")"
+  echo "Branch '${branch_name}' restored at ${verified_sha:0:7}."
+  if [[ -n "$wo_slug" ]]; then
+    echo "Note: worktree/logs were removed at ship time; re-run 'factory run ${wo_slug}' if you need to re-verify and ship again."
+  fi
+}
+
+cmd_stats() {
+  local last_n=5 json_mode=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --last)
+        if [[ -z "${2:-}" ]]; then
+          echo "Error: --last requires a positive integer." >&2
+          exit 1
+        fi
+        last_n="$2"
+        shift 2
+        ;;
+      --last=*)
+        last_n="${1#*=}"
+        shift
+        ;;
+      --json)
+        json_mode=true
+        shift
+        ;;
+      -h|--help)
+        echo "Usage: factory stats [--last N] [--json]"
+        echo "  --last N  Number of recent runs to display (default: 5)"
+        echo "  --json    Emit machine-readable JSON output"
+        exit 0
+        ;;
+      *)
+        echo "Error: Unknown option for stats: $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  if [[ ! "$last_n" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: --last must be a positive integer (got '${last_n}')." >&2
+    exit 1
+  fi
+  if [[ "$json_mode" == true ]] && ! command -v jq >/dev/null 2>&1; then
+    echo "Error: --json requires 'jq' to be installed." >&2
+    exit 1
+  fi
+
+  local run_log="${REPO_ROOT}/metrics/run-log.md"
+  local rows=""
+  if [[ -f "$run_log" ]]; then
+    rows="$(tr -d '\r' < "$run_log" | awk -F'|' '
+      /^\|/ {
+        if ($2 ~ /^[[:space:]]*Date[[:space:]]*$/ || $2 ~ /^[[:space:]]*:?-+/) next
+        for (i = 2; i <= 9; i++) {
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)
+        }
+        gsub(/`/, "", $6)
+        if ($2 != "" && $3 != "") {
+          printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $2, $3, $4, $5, $6, $7, $8, $9
+        }
+      }
+    ')"
+  fi
+
+  if [[ -z "$rows" ]]; then
+    if [[ "$json_mode" == true ]]; then
+      jq -n '{
+        total: 0,
+        first_pass: 0,
+        first_pass_pct: 0,
+        avg_attempts: 0,
+        manual_edits: 0,
+        quota_hits: 0,
+        avg_durations_sec: {build: null, verify: null, qa: null, review: null, total: null},
+        recent: []
+      }'
+    else
+      echo "No shipped runs recorded yet in metrics/run-log.md."
+    fi
+    return 0
+  fi
+
+  local summary
+  summary="$(printf '%s\n' "$rows" | awk -F'\t' '
+    function add_dur(dur_str, key,    m, val) {
+      if (match(dur_str, key "=[0-9]+s")) {
+        m = substr(dur_str, RSTART, RLENGTH)
+        sub("^" key "=", "", m)
+        sub(/s$/, "", m)
+        val = m + 0
+        dsum[key] += val
+        dcnt[key]++
+      }
+    }
+    {
+      total++
+      att = $4 + 0
+      att_sum += att
+      if (att == 1) first_pass++
+      if (tolower($7) == "yes") quota++
+      if (tolower($8) == "yes") manual++
+      add_dur($5, "build")
+      add_dur($5, "verify")
+      add_dur($5, "qa")
+      add_dur($5, "review")
+      add_dur($5, "total")
+    }
+    END {
+      fp_pct = (total > 0) ? (first_pass * 100.0 / total) : 0
+      avg_att = (total > 0) ? (att_sum / total) : 0
+      b_avg = (dcnt["build"] > 0) ? sprintf("%.1f", dsum["build"] / dcnt["build"]) : "null"
+      v_avg = (dcnt["verify"] > 0) ? sprintf("%.1f", dsum["verify"] / dcnt["verify"]) : "null"
+      q_avg = (dcnt["qa"] > 0) ? sprintf("%.1f", dsum["qa"] / dcnt["qa"]) : "null"
+      r_avg = (dcnt["review"] > 0) ? sprintf("%.1f", dsum["review"] / dcnt["review"]) : "null"
+      t_avg = (dcnt["total"] > 0) ? sprintf("%.1f", dsum["total"] / dcnt["total"]) : "null"
+      printf "%d\t%d\t%.1f\t%.2f\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n", total, first_pass, fp_pct, avg_att, manual, quota, b_avg, v_avg, q_avg, r_avg, t_avg
+    }
+  ')"
+
+  local total first_pass fp_pct avg_att manual quota b_avg v_avg q_avg r_avg t_avg
+  IFS=$'\t' read -r total first_pass fp_pct avg_att manual quota b_avg v_avg q_avg r_avg t_avg <<< "$summary"
+
+  local recent_rows
+  recent_rows="$(printf '%s\n' "$rows" | tail -n "$last_n")"
+
+  if [[ "$json_mode" == true ]]; then
+    local -a recent_objs=()
+    local r_date r_wo r_mode r_att r_dur r_quota r_manual r_outcome r_obj recent_json="[]"
+    while IFS=$'\t' read -r r_date r_wo r_mode r_att r_dur r_quota r_manual r_outcome; do
+      [[ -n "$r_date" ]] || continue
+      [[ "$r_att" =~ ^[0-9]+$ ]] || r_att=0
+      r_obj="$(jq -n \
+        --arg date "$r_date" \
+        --arg wo "$r_wo" \
+        --arg mode "$r_mode" \
+        --argjson attempts "$r_att" \
+        --arg durations "$r_dur" \
+        --arg quota_hit "$r_quota" \
+        --arg manual_edits "$r_manual" \
+        --arg outcome "$r_outcome" \
+        '{date: $date, work_order: $wo, mode: $mode, attempts: $attempts, durations: $durations, quota_hit: $quota_hit, manual_edits: $manual_edits, outcome: $outcome}')"
+      recent_objs+=("$r_obj")
+    done <<< "$recent_rows"
+    if (( ${#recent_objs[@]} > 0 )); then
+      recent_json="$(printf '%s\n' "${recent_objs[@]}" | jq -s '.')"
+    fi
+    jq -n \
+      --argjson total "$total" \
+      --argjson first_pass "$first_pass" \
+      --argjson first_pass_pct "$fp_pct" \
+      --argjson avg_attempts "$avg_att" \
+      --argjson manual_edits "$manual" \
+      --argjson quota_hits "$quota" \
+      --argjson build "$b_avg" \
+      --argjson verify "$v_avg" \
+      --argjson qa "$q_avg" \
+      --argjson review "$r_avg" \
+      --argjson total_sec "$t_avg" \
+      --argjson recent "$recent_json" \
+      '{
+        total: $total,
+        first_pass: $first_pass,
+        first_pass_pct: $first_pass_pct,
+        avg_attempts: $avg_attempts,
+        manual_edits: $manual_edits,
+        quota_hits: $quota_hits,
+        avg_durations_sec: {build: $build, verify: $verify, qa: $qa, review: $review, total: $total_sec},
+        recent: $recent
+      }'
+    return 0
+  fi
+
+  echo "$(factory_style bold "=== Factory Stats (metrics/run-log.md) ===")"
+  echo "  Total shipped:  ${total}"
+  echo "  First-pass:     ${first_pass}/${total} (${fp_pct}%)"
+  echo "  Avg attempts:   ${avg_att}"
+  echo "  Manual edits:   ${manual}"
+  echo "  Quota hits:     ${quota}"
+  if [[ "$t_avg" != "null" || "$b_avg" != "null" ]]; then
+    echo "  Avg durations:  build=${b_avg}s verify=${v_avg}s qa=${q_avg}s review=${r_avg}s total=${t_avg}s"
+  fi
+  echo ""
+  echo "$(factory_style bold "Recent runs (last ${last_n}):")"
+  local r_date r_wo r_mode r_att r_dur r_quota r_manual r_outcome
+  while IFS=$'\t' read -r r_date r_wo r_mode r_att r_dur r_quota r_manual r_outcome; do
+    [[ -n "$r_date" ]] || continue
+    printf '  %s  %-8s att=%s  %-10s manual=%-3s quota=%-3s %s\n' \
+      "$r_date" "$r_wo" "$r_att" "$r_outcome" "$r_manual" "$r_quota" "$r_dur"
+  done <<< "$recent_rows"
+}
+
 case "$CMD" in
   status) cmd_status "$@" ;;
   next)   cmd_next "$@" ;;
   logs)   cmd_logs "$@" ;;
   diff)   cmd_diff "$@" ;;
+  shell)  cmd_shell "$@" ;;
+  unship) cmd_unship "$@" ;;
+  stats)  cmd_stats "$@" ;;
 esac

@@ -7,6 +7,7 @@ source "${SCRIPT_DIR}/../lib/common.sh"
 
 MAX_ATTEMPTS="${FACTORY_MAX_ATTEMPTS:-3}"
 FRESH=false
+FROM_STAGE=""
 DRY_RUN=false
 AUTO_SHIP=false
 COMPACT_MODE=false
@@ -18,6 +19,18 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --fresh)
       FRESH=true
+      shift
+      ;;
+    --from)
+      if [[ -z "${2:-}" ]]; then
+        echo "Error: --from requires a stage (verify, qa, or review)." >&2
+        exit 1
+      fi
+      FROM_STAGE="$2"
+      shift 2
+      ;;
+    --from=*)
+      FROM_STAGE="${1#*=}"
       shift
       ;;
     -q|--quiet|--compact)
@@ -49,9 +62,10 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: run-wo.sh [--fresh] [--compact|-q|--verbose] [--dry-run] [--ship] [--max-attempts N] [work-order]"
+      echo "Usage: run-wo.sh [--fresh | --from <verify|qa|review>] [--compact|-q|--verbose] [--dry-run] [--ship] [--max-attempts N] [work-order]"
       echo "  [work-order]      Path, ID (1, WO-001), slug, feat/<slug>, or -/@last (omitted: auto-select/pick)"
       echo "  --fresh           Clear existing worktree and logs for this Work Order before running"
+      echo "  --from <stage>    Start from verify, qa, or review inside an existing worktree"
       echo "  -q, --compact     Write full stage output to logs; print headers, heartbeat, verdicts & failure tails"
       echo "  --verbose         Stream full agent stdout to terminal (default unless FACTORY_COMPACT=1)"
       echo "  --dry-run         Zero-token pre-flight check (status, models, resume stage) with no side effects"
@@ -80,9 +94,24 @@ if [[ ! "$MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
+if [[ -n "$FROM_STAGE" ]]; then
+  case "$FROM_STAGE" in
+    verify|qa|review) ;;
+    *)
+      echo "Error: Invalid --from stage '${FROM_STAGE}' (expected verify, qa, or review)." >&2
+      exit 1
+      ;;
+  esac
+  if [[ "$FRESH" == true ]]; then
+    echo "Error: --fresh and --from cannot be combined." >&2
+    exit 1
+  fi
+fi
+
 REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
 WO_FILE="$(factory_resolve_wo "$REPO_ROOT" "$WO_ARG" run)"
 cd "$REPO_ROOT"
+factory_warn_host_drift "$REPO_ROOT"
 
 check_wo_status() {
   local wo_path="$1"
@@ -169,6 +198,50 @@ load_stage_state() {
   done < "$STAGE_STATE_FILE"
 }
 
+validate_from_stage() {
+  local stage="$1"
+  if [[ ! -d "$WORKTREE_DIR" || -L "$WORKTREE_DIR" ]]; then
+    echo "Error: --from ${stage} requires an existing worktree at ${WORKTREE_DIR}." >&2
+    exit 1
+  fi
+  case "$stage" in
+    verify)
+      if [[ -n "$(factory_guard_git -C "$WORKTREE_DIR" status --porcelain -uall)" ]]; then
+        echo "Error: --from verify requires a clean worktree (commit or discard changes in ${WORKTREE_DIR} first)." >&2
+        exit 1
+      fi
+      ;;
+    qa)
+      if [[ -n "$(factory_guard_git -C "$WORKTREE_DIR" status --porcelain -uall -- ':!tests/acceptance')" ]]; then
+        echo "Error: --from qa requires no uncommitted changes outside tests/acceptance/ in ${WORKTREE_DIR}." >&2
+        exit 1
+      fi
+      if [[ ! -f "${LOG_DIR}/verify.log" ]]; then
+        echo "Error: --from qa requires an existing verify.log at ${LOG_DIR}/verify.log (run with --from verify first)." >&2
+        exit 1
+      fi
+      ;;
+    review)
+      if [[ -n "$(factory_guard_git -C "$WORKTREE_DIR" status --porcelain -uall)" ]]; then
+        echo "Error: --from review requires a clean worktree in ${WORKTREE_DIR}." >&2
+        exit 1
+      fi
+      if [[ ! -f "${LOG_DIR}/verify.log" || ! -f "${LOG_DIR}/qa.log" ]]; then
+        echo "Error: --from review requires existing verify.log and qa.log under ${LOG_DIR}/ (run with --from verify first)." >&2
+        exit 1
+      fi
+      if [[ "$(factory_extract_verdict "${LOG_DIR}/qa.log")" != "PASS" ]]; then
+        echo "Error: --from review requires a passing qa.log (VERDICT: PASS)." >&2
+        exit 1
+      fi
+      ;;
+  esac
+}
+
+if [[ -n "$FROM_STAGE" ]]; then
+  validate_from_stage "$FROM_STAGE"
+fi
+
 factory_validate_models "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"
 
 if [[ "$DRY_RUN" == true ]]; then
@@ -180,6 +253,12 @@ if [[ "$DRY_RUN" == true ]]; then
   _dry_stage="[1/4] BUILD"
   if [[ "$FRESH" == true ]]; then
     _dry_stage="[1/4] BUILD (fresh — would clear existing worktree and logs)"
+  elif [[ -n "$FROM_STAGE" ]]; then
+    case "$FROM_STAGE" in
+      verify) _dry_stage="[2/4] SENSOR (--from verify)" ;;
+      qa)     _dry_stage="[3/4] QA (--from qa)" ;;
+      review) _dry_stage="[4/4] REVIEW (--from review)" ;;
+    esac
   elif [[ -f "$STAGE_STATE_FILE" && ! -L "$STAGE_STATE_FILE" && -d "$WORKTREE_DIR" ]]; then
     load_stage_state
     _dry_head="$(factory_guard_git -C "$WORKTREE_DIR" rev-parse HEAD 2>/dev/null || true)"
@@ -331,38 +410,51 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     QA_ELAPSED=""
     QA_VERDICT=""
 
-    load_stage_state
     START_STAGE="build"
     CURRENT_HEAD="$(factory_guard_git rev-parse HEAD)"
-    if [[ "$STATE_VERSION" == "1" && "$STATE_RESUME_STAGE" == "review" ]]; then
-      if [[ -n "$STATE_QA_PASSED_SHA" && "$CURRENT_HEAD" == "$STATE_QA_PASSED_SHA" ]] \
-        && [[ -z "$(factory_guard_git status --porcelain -uall)" ]] \
-        && [[ -f "${LOG_DIR}/verify.log" && -f "${LOG_DIR}/qa.log" ]] \
-        && [[ "$(factory_extract_verdict "${LOG_DIR}/qa.log")" == "PASS" ]]; then
-        START_STAGE="review"
-      else
-        echo "WARNING: Ignoring invalidated review checkpoint in ${STAGE_STATE_FILE}; restarting from build." >&2
-        rm -f "$STAGE_STATE_FILE"
-      fi
-    elif [[ "$STATE_VERSION" == "1" && "$STATE_RESUME_STAGE" == "qa" ]]; then
-      _qa_committed_outside=""
-      _qa_dirty_outside=""
-      if [[ -n "$STATE_BUILD_SHA" && "$STATE_VERIFY_PASSED_SHA" == "$STATE_BUILD_SHA" ]] \
-        && factory_guard_git merge-base --is-ancestor "$STATE_BUILD_SHA" HEAD 2>/dev/null; then
-        _qa_committed_outside="$(factory_guard_git diff --name-only "${STATE_BUILD_SHA}..HEAD" -- ':!tests/acceptance')"
-        _qa_dirty_outside="$(factory_guard_git status --porcelain -uall -- ':!tests/acceptance')"
-        if [[ -z "$_qa_committed_outside" && -z "$_qa_dirty_outside" && -f "${LOG_DIR}/verify.log" ]]; then
-          START_STAGE="qa"
+    if (( RUN_ITER == 1 )) && [[ -n "$FROM_STAGE" ]]; then
+      START_STAGE="$FROM_STAGE"
+      STATE_BUILD_SHA=""
+      STATE_BUILD_ELAPSED=""
+      STATE_VERIFY_PASSED_SHA=""
+      STATE_VERIFY_STATUS=""
+      STATE_VERIFY_ELAPSED=""
+      STATE_QA_PASSED_SHA=""
+      STATE_QA_ELAPSED=""
+      STATE_RESUME_STAGE=""
+      STATE_RESUME_REASON=""
+    else
+      load_stage_state
+      if [[ "$STATE_VERSION" == "1" && "$STATE_RESUME_STAGE" == "review" ]]; then
+        if [[ -n "$STATE_QA_PASSED_SHA" && "$CURRENT_HEAD" == "$STATE_QA_PASSED_SHA" ]] \
+          && [[ -z "$(factory_guard_git status --porcelain -uall)" ]] \
+          && [[ -f "${LOG_DIR}/verify.log" && -f "${LOG_DIR}/qa.log" ]] \
+          && [[ "$(factory_extract_verdict "${LOG_DIR}/qa.log")" == "PASS" ]]; then
+          START_STAGE="review"
+        else
+          echo "WARNING: Ignoring invalidated review checkpoint in ${STAGE_STATE_FILE}; restarting from build." >&2
+          rm -f "$STAGE_STATE_FILE"
         fi
-      fi
-      unset _qa_committed_outside _qa_dirty_outside
-      if [[ "$START_STAGE" != "qa" ]]; then
-        echo "WARNING: Ignoring invalidated QA checkpoint in ${STAGE_STATE_FILE}; restarting from build." >&2
+      elif [[ "$STATE_VERSION" == "1" && "$STATE_RESUME_STAGE" == "qa" ]]; then
+        _qa_committed_outside=""
+        _qa_dirty_outside=""
+        if [[ -n "$STATE_BUILD_SHA" && "$STATE_VERIFY_PASSED_SHA" == "$STATE_BUILD_SHA" ]] \
+          && factory_guard_git merge-base --is-ancestor "$STATE_BUILD_SHA" HEAD 2>/dev/null; then
+          _qa_committed_outside="$(factory_guard_git diff --name-only "${STATE_BUILD_SHA}..HEAD" -- ':!tests/acceptance')"
+          _qa_dirty_outside="$(factory_guard_git status --porcelain -uall -- ':!tests/acceptance')"
+          if [[ -z "$_qa_committed_outside" && -z "$_qa_dirty_outside" && -f "${LOG_DIR}/verify.log" ]]; then
+            START_STAGE="qa"
+          fi
+        fi
+        unset _qa_committed_outside _qa_dirty_outside
+        if [[ "$START_STAGE" != "qa" ]]; then
+          echo "WARNING: Ignoring invalidated QA checkpoint in ${STAGE_STATE_FILE}; restarting from build." >&2
+          rm -f "$STAGE_STATE_FILE"
+        fi
+      elif [[ -n "$STATE_RESUME_STAGE" ]]; then
+        echo "WARNING: Ignoring unknown checkpoint stage '${STATE_RESUME_STAGE}' in ${STAGE_STATE_FILE}; restarting from build." >&2
         rm -f "$STAGE_STATE_FILE"
       fi
-    elif [[ -n "$STATE_RESUME_STAGE" ]]; then
-      echo "WARNING: Ignoring unknown checkpoint stage '${STATE_RESUME_STAGE}' in ${STAGE_STATE_FILE}; restarting from build." >&2
-      rm -f "$STAGE_STATE_FILE"
     fi
 
     if [[ "$START_STAGE" == "build" ]]; then
@@ -476,6 +568,27 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       VERIFY_PASSED_SHA=""
       QA_PASSED_SHA=""
       write_stage_state "" ""
+    fi
+
+    if [[ "$START_STAGE" == "build" || "$START_STAGE" == "verify" ]]; then
+      if [[ "$START_STAGE" == "verify" ]]; then
+        echo "=== [1/4] BUILD (Skipped — --from verify on commit ${CURRENT_HEAD:0:7}) ==="
+        rm -f "${LOG_DIR}/verify.prev.log" "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log"
+        if [[ -f "${LOG_DIR}/verify.log" ]]; then
+          mv "${LOG_DIR}/verify.log" "${LOG_DIR}/verify.prev.log"
+        fi
+        if [[ -f "${LOG_DIR}/qa.log" ]]; then
+          mv "${LOG_DIR}/qa.log" "${LOG_DIR}/qa.prev.log"
+        fi
+        if [[ -f "${LOG_DIR}/review.log" ]]; then
+          mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
+        fi
+        BUILD_SHA="$CURRENT_HEAD"
+        BUILD_ELAPSED="0s"
+        VERIFY_PASSED_SHA=""
+        QA_PASSED_SHA=""
+        write_stage_state "" ""
+      fi
 
       factory_term_title "[2/4 SENSOR] ${WO_ID}"
       echo "$(factory_style bold_cyan "=== [2/4] SENSOR ($(date -u +%H:%M:%SZ) | Deterministic ${VERIFY_CMD}) ===")"
@@ -502,8 +615,9 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
         exit 1
       fi
     elif [[ "$START_STAGE" == "qa" ]]; then
-      echo "=== [1/4] BUILD (Skipped — reusing verified commit ${STATE_BUILD_SHA:0:7}) ==="
-      echo "=== [2/4] SENSOR (Skipped — already passed on ${STATE_BUILD_SHA:0:7}) ==="
+      BUILD_SHA="${STATE_BUILD_SHA:-$CURRENT_HEAD}"
+      echo "=== [1/4] BUILD (Skipped — reusing commit ${BUILD_SHA:0:7}) ==="
+      echo "=== [2/4] SENSOR (Skipped — already passed on ${BUILD_SHA:0:7}) ==="
       rm -f "${LOG_DIR}/qa.prev.log" "${LOG_DIR}/review.prev.log"
       if [[ -f "${LOG_DIR}/qa.log" ]]; then
         mv "${LOG_DIR}/qa.log" "${LOG_DIR}/qa.prev.log"
@@ -511,25 +625,24 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       if [[ -f "${LOG_DIR}/review.log" ]]; then
         mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
       fi
-      BUILD_SHA="$STATE_BUILD_SHA"
       BUILD_ELAPSED="${STATE_BUILD_ELAPSED:-0s}"
-      VERIFY_PASSED_SHA="$STATE_VERIFY_PASSED_SHA"
+      VERIFY_PASSED_SHA="${STATE_VERIFY_PASSED_SHA:-$BUILD_SHA}"
       VERIFY_STATUS="${STATE_VERIFY_STATUS:-PASS}"
       VERIFY_ELAPSED="${STATE_VERIFY_ELAPSED:-0s}"
     else
-      echo "=== [1/4] BUILD (Skipped — reusing verified commit ${STATE_BUILD_SHA:0:7}) ==="
-      echo "=== [2/4] SENSOR (Skipped — already passed on ${STATE_BUILD_SHA:0:7}) ==="
-      echo "=== [3/4] INDEPENDENT QA (Skipped — already passed on ${STATE_QA_PASSED_SHA:0:7}) ==="
+      BUILD_SHA="${STATE_BUILD_SHA:-$CURRENT_HEAD}"
+      QA_PASSED_SHA="${STATE_QA_PASSED_SHA:-$CURRENT_HEAD}"
+      echo "=== [1/4] BUILD (Skipped — reusing commit ${BUILD_SHA:0:7}) ==="
+      echo "=== [2/4] SENSOR (Skipped — already passed on ${BUILD_SHA:0:7}) ==="
+      echo "=== [3/4] INDEPENDENT QA (Skipped — already passed on ${QA_PASSED_SHA:0:7}) ==="
       rm -f "${LOG_DIR}/review.prev.log"
       if [[ -f "${LOG_DIR}/review.log" ]]; then
         mv "${LOG_DIR}/review.log" "${LOG_DIR}/review.prev.log"
       fi
-      BUILD_SHA="$STATE_BUILD_SHA"
       BUILD_ELAPSED="${STATE_BUILD_ELAPSED:-0s}"
-      VERIFY_PASSED_SHA="$STATE_VERIFY_PASSED_SHA"
+      VERIFY_PASSED_SHA="${STATE_VERIFY_PASSED_SHA:-$BUILD_SHA}"
       VERIFY_STATUS="${STATE_VERIFY_STATUS:-PASS}"
       VERIFY_ELAPSED="${STATE_VERIFY_ELAPSED:-0s}"
-      QA_PASSED_SHA="$STATE_QA_PASSED_SHA"
       QA_ELAPSED="${STATE_QA_ELAPSED:-0s}"
       QA_VERDICT="PASS"
     fi

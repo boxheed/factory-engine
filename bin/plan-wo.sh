@@ -99,6 +99,7 @@ ORIG_PWD="$PWD"
 cd "$REPO_ROOT"
 
 factory_enforce_hooks_path
+factory_warn_host_drift "$REPO_ROOT"
 
 snapshot_adrs() {
   [[ -d docs/adrs ]] || return 0

@@ -476,5 +476,200 @@ else
 fi
 assert_contains "$COMP_OUT" "DRAFT:4 wo-004-noauto-demo" "completion for approve includes Draft WO-004"
 assert_contains "$COMP_OUT" "WIKI:lint seed" "completion for wiki lists lint and seed"
+assert_contains "$COMP_OUT" "shell" "completion lists shell subcommand"
+assert_contains "$COMP_OUT" "unship" "completion lists unship subcommand"
+assert_contains "$COMP_OUT" "stats" "completion lists stats subcommand"
+
+FROM_COMP_OUT="$(cd "$PROJ" && bash -c '
+  source "$1"
+  COMP_WORDS=(factory run --from "")
+  COMP_CWORD=3
+  _factory_completions
+  printf "%s\n" "${COMPREPLY[*]}"
+' _ "${ENGINE_ROOT}/completions/factory.bash")"
+assert_eq "$FROM_COMP_OUT" "verify qa review" "completion for run --from suggests verify qa review"
+
+# --- Test 16: Batch 2B — factory shell & run-wo.sh --from verify|qa|review ---
+# First verify error guards for --from
+if (cd "$PROJ" && run-wo.sh --from bogus 5 >/dev/null 2>&1); then
+  fail "run-wo.sh accepted invalid --from stage"
+else
+  pass "run-wo.sh rejects invalid --from stage"
+fi
+if (cd "$PROJ" && run-wo.sh --fresh --from verify 5 >/dev/null 2>&1); then
+  fail "run-wo.sh allowed combining --fresh and --from"
+else
+  pass "run-wo.sh rejects combining --fresh and --from"
+fi
+
+# Initial full run on WO-005 so worktree exists
+(
+  cd "$PROJ"
+  run-wo.sh --compact 5 >/dev/null
+)
+
+SHELL_PATH_OUT="$(cd "$PROJ" && factory shell 5 --path)"
+assert_eq "$SHELL_PATH_OUT" "${PROJ}/.worktrees/wo-005-comp-run" "factory shell 5 --path prints worktree path"
+SHELL_PWD_OUT="$(cd "$PROJ" && factory shell 5 -- pwd)"
+assert_eq "$SHELL_PWD_OUT" "${PROJ}/.worktrees/wo-005-comp-run" "factory shell 5 -- pwd runs inside worktree"
+
+# Reject --from review when worktree is dirty
+printf 'dirty\n' > "${PROJ}/.worktrees/wo-005-comp-run/dirty.txt"
+if (cd "$PROJ" && run-wo.sh --from review 5 >/dev/null 2>&1); then
+  fail "run-wo.sh --from review allowed dirty worktree"
+else
+  pass "run-wo.sh --from review rejects dirty worktree"
+fi
+rm -f "${PROJ}/.worktrees/wo-005-comp-run/dirty.txt"
+
+# Reject --from review when qa.log is missing (preserving trailers.txt!)
+mv "${PROJ}/.worktrees/.logs/wo-005-comp-run/qa.log" "${TMP_ROOT}/qa.log.bak"
+if (cd "$PROJ" && run-wo.sh --from review 5 >/dev/null 2>&1); then
+  fail "run-wo.sh --from review allowed missing qa.log"
+else
+  pass "run-wo.sh --from review rejects missing qa.log"
+fi
+assert_file_exists "${PROJ}/.worktrees/.logs/wo-005-comp-run/trailers.txt" "rejected --from review preserved trailers.txt"
+mv "${TMP_ROOT}/qa.log.bak" "${PROJ}/.worktrees/.logs/wo-005-comp-run/qa.log"
+
+# --dry-run --from verify
+DRY_FROM_OUT="$(cd "$PROJ" && run-wo.sh --dry-run --from verify 5)"
+assert_contains "$DRY_FROM_OUT" "[2/4] SENSOR (--from verify)" "run-wo.sh --dry-run --from verify reports sensor start"
+
+# Manual commit in worktree + run-wo.sh --from verify 5 (skips BUILD, re-verifies & signs)
+(
+  cd "${PROJ}/.worktrees/wo-005-comp-run"
+  printf '\n// manual fix for --from verify\n' >> src/app.js
+  git add src/app.js
+  git config user.name "Human Dev"
+  git config user.email "human@example.com"
+  git commit -q -m "fix(app): manual tweak"
+)
+FROM_VERIFY_OUT="$(cd "$PROJ" && run-wo.sh --compact --from verify 5)"
+assert_contains "$FROM_VERIFY_OUT" "Skipped — --from verify" "run-wo.sh --from verify skipped BUILD"
+assert_contains "$FROM_VERIFY_OUT" "-> Sensor PASS" "run-wo.sh --from verify ran SENSOR"
+assert_contains "$FROM_VERIFY_OUT" "-> QA VERDICT: PASS" "run-wo.sh --from verify ran QA"
+assert_contains "$FROM_VERIFY_OUT" "-> Review VERDICT: APPROVE" "run-wo.sh --from verify ran REVIEW"
+assert_file_exists "${PROJ}/.worktrees/.logs/wo-005-comp-run/trailers.txt.hmac" "run-wo.sh --from verify signed trailers.txt.hmac"
+
+# --- Test 17: Batch 2B — stale HMAC detection, factory status --json & --from review recovery ---
+NEW_HMAC_KEY="${TMP_ROOT}/rotated-hmac.key"
+printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n' > "$NEW_HMAC_KEY"
+chmod 0600 "$NEW_HMAC_KEY"
+
+STALE_STATUS_OUT="$(cd "$PROJ" && FACTORY_HMAC_KEY_FILE="$NEW_HMAC_KEY" factory status)"
+assert_contains "$STALE_STATUS_OUT" "Verified (HMAC key rotated)" "factory status detects rotated HMAC key"
+assert_contains "$STALE_STATUS_OUT" "--from review" "factory status suggests --from review recovery"
+
+STALE_NEXT_OUT="$(cd "$PROJ" && FACTORY_HMAC_KEY_FILE="$NEW_HMAC_KEY" factory next --dry-run)"
+assert_contains "$STALE_NEXT_OUT" "run-wo.sh --from review" "factory next --dry-run suggests run-wo.sh --from review"
+
+if command -v jq >/dev/null 2>&1; then
+  STATUS_JSON="$(cd "$PROJ" && FACTORY_HMAC_KEY_FILE="$NEW_HMAC_KEY" factory status --json)"
+  if jq -e '.branch == "main" and (.work_orders | map(select(.id == "WO-005" and .stale_hmac == true)) | length == 1) and (.outbox_bundles | length >= 1) and (.next.display | contains("--from review"))' <<< "$STATUS_JSON" >/dev/null; then
+    pass "factory status --json emits valid schema with stale_hmac=true"
+  else
+    fail "factory status --json schema mismatch: ${STATUS_JSON}"
+  fi
+else
+  printf '  SKIP: jq unavailable for JSON status assertion\n'
+fi
+
+# Recover via --from review using the new HMAC key
+FROM_REVIEW_OUT="$(cd "$PROJ" && FACTORY_HMAC_KEY_FILE="$NEW_HMAC_KEY" run-wo.sh --compact --from review 5)"
+assert_contains "$FROM_REVIEW_OUT" "[3/4] INDEPENDENT QA (Skipped" "run-wo.sh --from review skipped QA"
+assert_contains "$FROM_REVIEW_OUT" "-> Review VERDICT: APPROVE" "run-wo.sh --from review ran REVIEW"
+RECOVERED_STATUS="$(cd "$PROJ" && FACTORY_HMAC_KEY_FILE="$NEW_HMAC_KEY" factory status)"
+assert_contains "$RECOVERED_STATUS" "Verified (ready to ship)" "factory status shows Verified (ready to ship) after --from review"
+
+# --- Test 18: Batch 2B — factory stats & stats --json ---
+STATS_OUT="$(cd "$PROJ" && factory stats --last 2)"
+assert_contains "$STATS_OUT" "Total shipped:" "factory stats prints total shipped"
+assert_contains "$STATS_OUT" "First-pass:" "factory stats prints first-pass rate"
+assert_contains "$STATS_OUT" "Avg durations:" "factory stats prints average durations"
+assert_contains "$STATS_OUT" "WO-003" "factory stats lists recent WO-003"
+
+if command -v jq >/dev/null 2>&1; then
+  STATS_JSON="$(cd "$PROJ" && factory stats --last 2 --json)"
+  if jq -e '.total == 3 and (.first_pass_pct >= 0) and (.recent | length == 2) and (.avg_durations_sec | has("build"))' <<< "$STATS_JSON" >/dev/null; then
+    pass "factory stats --json emits valid summary schema"
+  else
+    fail "factory stats --json schema mismatch: ${STATS_JSON}"
+  fi
+else
+  printf '  SKIP: jq unavailable for JSON stats assertion\n'
+fi
+
+# --- Test 19: Batch 2B — factory unship (--dry-run, -y, and fail-closed safety) ---
+PRE_UNSHIP_SHA="$(git -C "$PROJ" rev-parse main)"
+(
+  cd "$PROJ"
+  FACTORY_HMAC_KEY_FILE="$NEW_HMAC_KEY" ship-wo.sh --yes 5 >/dev/null
+)
+assert_file_exists "${PROJ}/.worktrees/.logs/.last-ship" "ship-wo.sh recorded .last-ship metadata"
+assert_file_exists "${OUTBOX}/wo-005-comp-run.bundle" "ship-wo.sh exported WO-005 bundle"
+POST_SHIP_SHA="$(git -C "$PROJ" rev-parse main)"
+
+UNSHIP_DRY="$(cd "$PROJ" && factory unship --dry-run)"
+assert_contains "$UNSHIP_DRY" "Unship Plan: WO-005" "factory unship --dry-run shows undo plan"
+assert_eq "$(git -C "$PROJ" rev-parse main)" "$POST_SHIP_SHA" "factory unship --dry-run left main unchanged"
+
+(
+  cd "$PROJ"
+  factory unship -y >/dev/null
+)
+assert_eq "$(git -C "$PROJ" rev-parse main)" "$PRE_UNSHIP_SHA" "factory unship -y reset main to pre-ship SHA"
+if git -C "$PROJ" show-ref --verify --quiet refs/heads/feat/wo-005-comp-run; then
+  pass "factory unship -y restored feat/wo-005-comp-run branch"
+else
+  fail "factory unship -y did not restore feat/wo-005-comp-run branch"
+fi
+if [[ ! -f "${OUTBOX}/wo-005-comp-run.bundle" ]]; then
+  pass "factory unship -y removed exported WO-005 bundle"
+else
+  fail "factory unship -y left exported bundle behind"
+fi
+if [[ ! -f "${PROJ}/.worktrees/.logs/.last-ship" ]]; then
+  pass "factory unship -y removed .last-ship"
+else
+  fail "factory unship -y left .last-ship behind"
+fi
+
+# Fail-closed check: refuse unship when a new commit exists after shipping
+(
+  cd "$PROJ"
+  FACTORY_HMAC_KEY_FILE="$NEW_HMAC_KEY" run-wo.sh --compact 5 >/dev/null
+  FACTORY_HMAC_KEY_FILE="$NEW_HMAC_KEY" ship-wo.sh --yes 5 >/dev/null
+  printf 'post-ship commit\n' > post-ship.txt
+  git add post-ship.txt
+  git commit -q -m "chore: post-ship edit"
+  if factory unship -y >/dev/null 2>&1; then
+    exit 1
+  fi
+) && pass "factory unship refuses reset after subsequent commit" || fail "factory unship allowed reset after subsequent commit"
+
+# --- Test 20: Batch 2B — passive host drift nudge ---
+HOST_REPO="${TMP_ROOT}/host-remote"
+git clone --quiet "$PROJ" "$HOST_REPO"
+printf 'host change\n' > "${HOST_REPO}/host-only.txt"
+git -C "$HOST_REPO" config user.name "Host Dev"
+git -C "$HOST_REPO" config user.email "host@local"
+git -C "$HOST_REPO" add host-only.txt
+git -C "$HOST_REPO" commit -q -m "chore: host commit"
+git -C "$PROJ" remote add host "$HOST_REPO"
+git -C "$PROJ" fetch --quiet host
+DRIFT_ERR="${TMP_ROOT}/drift.err"
+(
+  cd "$PROJ"
+  run-wo.sh --dry-run 4 >/dev/null 2>"$DRIFT_ERR" || true
+)
+# Also test on WO-004 after approving it? Wait: run-wo.sh checks status before drift; use plan-wo.sh --approve --help? No, use factory_warn_host_drift directly + plan-wo.sh!
+(
+  cd "$PROJ"
+  # shellcheck source=lib/common.sh
+  source "${ENGINE_ROOT}/lib/common.sh"
+  factory_warn_host_drift "$PROJ" 2>"$DRIFT_ERR"
+)
+assert_contains "$(cat "$DRIFT_ERR")" "Note: host/main is 1 commit(s) ahead" "factory_warn_host_drift warns when host/main is ahead"
 
 finish_tests "test-usability"

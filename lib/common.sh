@@ -1211,6 +1211,83 @@ factory_wo_is_verified() {
   [[ -n "$verified_sha" && "$wt_sha" == "$verified_sha" && "$br_sha" == "$verified_sha" ]]
 }
 
+factory_wo_has_stale_hmac() {
+  local repo_root="$1"
+  local wo_file="$2"
+  [[ "$FACTORY_REQUIRE_HMAC" != "0" ]] || return 1
+  local wo_slug wt trailers trailer_wo trailer_qa trailer_rv verified_sha wt_sha br_sha
+  wo_slug="$(factory_wo_slug "$wo_file")"
+  wt="${repo_root}/.worktrees/${wo_slug}"
+  trailers="${repo_root}/.worktrees/.logs/${wo_slug}/trailers.txt"
+  [[ -f "${repo_root}/${wo_file}" || -f "${wt}/${wo_file}" ]] || return 1
+  [[ -d "$wt" && ! -L "$wt" ]] || return 1
+  [[ -z "$(factory_guard_git -C "$wt" status --porcelain 2>/dev/null)" ]] || return 1
+  [[ -f "$trailers" && ! -L "$trailers" ]] || return 1
+  trailer_wo="$(awk -F': *' '/^Work-Order:/ {print $2; exit}' "$trailers" || true)"
+  trailer_qa="$(awk -F': *' '/^QA-Verdict:/ {print $2; exit}' "$trailers" || true)"
+  trailer_rv="$(awk -F': *' '/^Review-Verdict:/ {print $2; exit}' "$trailers" || true)"
+  [[ "$trailer_wo" == "$wo_file" && "$trailer_qa" == "PASS" && "$trailer_rv" == "APPROVE" ]] || return 1
+  verified_sha="$(awk -F': *' '/^Verified-Commit:/ {print $2; exit}' "$trailers" || true)"
+  wt_sha="$(factory_guard_git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)"
+  br_sha="$(factory_guard_git -C "$repo_root" rev-parse --short "feat/${wo_slug}" 2>/dev/null || true)"
+  [[ -n "$verified_sha" && "$wt_sha" == "$verified_sha" && "$br_sha" == "$verified_sha" ]] || return 1
+  ! factory_verify_file_hmac "$trailers" "${trailers}.hmac" >/dev/null 2>&1
+}
+
+factory_record_last_ship() {
+  local repo_root="$1"
+  local wo_id="$2"
+  local wo_file="$3"
+  local wo_slug="$4"
+  local branch_name="$5"
+  local target_branch="$6"
+  local pre_ship_sha="$7"
+  local verified_sha="$8"
+  local final_ship_sha="$9"
+  local bundle_path="${10:-}"
+  [[ -n "$repo_root" && -d "$repo_root" ]] || return 0
+  local wt_root="${repo_root}/.worktrees"
+  local logs_root="${wt_root}/.logs"
+  local last_file="${logs_root}/.last-ship"
+  if [[ -L "$wt_root" || -L "$logs_root" || -L "$last_file" ]]; then
+    return 0
+  fi
+  mkdir -p "$wt_root" "$logs_root"
+  chmod 0755 "$wt_root" 2>/dev/null || true
+  chmod 0700 "$logs_root" 2>/dev/null || true
+  local tmp_file
+  tmp_file="$(umask 077 && mktemp "${logs_root}/.last-ship.tmp.XXXXXX")" || return 0
+  cat <<EOF > "$tmp_file"
+STATE_VERSION=1
+WO_ID=${wo_id}
+WO_FILE=${wo_file}
+WO_SLUG=${wo_slug}
+BRANCH_NAME=${branch_name}
+TARGET_BRANCH=${target_branch}
+PRE_SHIP_SHA=${pre_ship_sha}
+VERIFIED_SHA=${verified_sha}
+FINAL_SHIP_SHA=${final_ship_sha}
+BUNDLE_PATH=${bundle_path}
+SHIPPED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+EOF
+  chmod 0600 "$tmp_file" 2>/dev/null || true
+  mv -f "$tmp_file" "$last_file"
+}
+
+factory_warn_host_drift() {
+  local repo_root="${1:-.}"
+  local current_branch counts behind
+  current_branch="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git -C "$repo_root" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")"
+  [[ "$current_branch" != "HEAD" ]] || return 0
+  GIT_OPTIONAL_LOCKS=0 factory_guard_git -C "$repo_root" show-ref --verify --quiet "refs/remotes/host/${current_branch}" 2>/dev/null || return 0
+  counts="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git -C "$repo_root" rev-list --left-right --count "${current_branch}...host/${current_branch}" 2>/dev/null || echo "0 0")"
+  read -r _ behind <<< "$counts"
+  if [[ "${behind:-0}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' "$(factory_style yellow "Note: host/${current_branch} is ${behind} commit(s) ahead of /workspace — run 'factory sync' to fast-forward.")" >&2
+  fi
+  return 0
+}
+
 _factory_list_wo_files() {
   local repo_root="$1"
   local wo_dir="${repo_root}/docs/work-orders"

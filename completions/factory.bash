@@ -110,24 +110,42 @@ _factory_complete_subcmd() {
   local subcmd="$1"
   local cur="$2"
   local subword="${3:-}"
+  local prev="${COMP_WORDS[COMP_CWORD-1]:-}"
   local -a candidates=()
   local item
 
   case "$subcmd" in
     status)
-      candidates=(--all --help)
+      candidates=(--all --json --help)
       ;;
     next)
       candidates=(--dry-run --yes -y --help)
       ;;
     run)
-      if [[ "$cur" == -* ]]; then
-        candidates=(--fresh --max-attempts --compact -q --verbose --dry-run --ship --help)
+      if [[ "$prev" == "--from" ]]; then
+        candidates=(verify qa review)
+      elif [[ "$cur" == -* ]]; then
+        candidates=(--fresh --from --max-attempts --compact -q --verbose --dry-run --ship --help)
       else
         while IFS= read -r item; do
           [[ -n "$item" ]] && candidates+=("$item")
         done < <(_factory_comp_wos run)
       fi
+      ;;
+    shell)
+      if [[ "$cur" == -* ]]; then
+        candidates=(--path -p --help)
+      else
+        while IFS= read -r item; do
+          [[ -n "$item" ]] && candidates+=("$item")
+        done < <(_factory_comp_wos worktree)
+      fi
+      ;;
+    unship)
+      candidates=(--dry-run --yes -y --help)
+      ;;
+    stats)
+      candidates=(--last --json --help)
       ;;
     ship)
       if [[ "$cur" == -* ]]; then
@@ -214,7 +232,7 @@ _factory_completions() {
   COMPREPLY=()
 
   if (( COMP_CWORD == 1 )); then
-    local cmds="status next plan approve run ship logs diff clean sync export wiki doctor check setup updates init upgrade pull help"
+    local cmds="status next plan approve run ship shell unship stats logs diff clean sync export wiki doctor check setup updates init upgrade pull help"
     mapfile -t COMPREPLY < <(compgen -W "$cmds" -- "$cur")
     return 0
   fi

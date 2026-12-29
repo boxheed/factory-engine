@@ -395,6 +395,8 @@ LOG_MSG="$(printf "chore(factory): mark %s done and log run\n\nRefs: %s\nMerge-C
 # Point of no return: TARGET_BRANCH now holds the complete shipped state.
 # Failures during cleanup/export below must not roll it back.
 SHIP_COMMITTED=true
+FINAL_SHIP_SHA="$(factory_guard_git rev-parse HEAD)"
+VERIFIED_SHA_FULL="$(factory_guard_git rev-parse "$BRANCH_NAME")"
 
 # Preserve verification logs in /outbox before cleaning up LOG_DIR
 if [[ -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" && -d "$LOG_DIR" ]]; then
@@ -428,6 +430,8 @@ if [[ -d "$FACTORY_OUTBOX_DIR" && -O "$FACTORY_OUTBOX_DIR" ]]; then
   chmod 0700 "$FACTORY_OUTBOX_DIR" 2>/dev/null || true
 fi
 
+factory_record_last_ship "$REPO_ROOT" "$WO_ID" "$WO_FILE" "$WO_SLUG" "$BRANCH_NAME" "$TARGET_BRANCH" "$PRE_SHIP_SHA_FULL" "$VERIFIED_SHA_FULL" "$FINAL_SHIP_SHA" "$BUNDLE_PATH"
+
 echo "=== Shipped ${WO_ID} locally to ${TARGET_BRANCH} ==="
 if [[ -n "$BUNDLE_PATH" ]]; then
   echo "To pull into your host repository (from the project root on the host):"
@@ -436,4 +440,5 @@ if [[ -n "$BUNDLE_PATH" ]]; then
 else
   echo "When ready to publish: git push origin ${TARGET_BRANCH}"
 fi
-echo "To unpick locally before pushing: git branch ${BRANCH_NAME} ${VERIFIED_SHA} && git reset --hard ${PRE_SHIP_SHA}"
+echo "To undo locally before pulling onto host: factory unship"
+echo "  (or manually: git branch ${BRANCH_NAME} ${VERIFIED_SHA} && git reset --hard ${PRE_SHIP_SHA})"
