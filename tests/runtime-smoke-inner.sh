@@ -65,6 +65,8 @@ done
 
 # System-wide Git hooks & PATH wiring
 test "$(git config --system --get core.hooksPath)" = "/opt/factory/githooks"
+command -v factory >/dev/null
+factory --help >/dev/null
 command -v setup-workspace.sh >/dev/null
 command -v setup-container.sh >/dev/null
 setup-container.sh --help >/dev/null
@@ -391,7 +393,7 @@ CRASH_EOF
   test ! -d /workspace/.worktrees/wo-001-smoke-uid
   test ! -d /workspace/.worktrees/.logs/wo-001-smoke-uid
   FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" run-wo.sh --fresh docs/work-orders/WO-001-smoke-uid.md >/dev/null
-  printf 'n\ny\nn\ny\n' | FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" ship-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
+  printf 'y\n' | FACTORY_ISOLATE_UID=1 AGY_BIN="${SMOKE_STUB_DIR}/agy" ship-wo.sh docs/work-orders/WO-001-smoke-uid.md >/dev/null
   test -f /outbox/wo-001-smoke-uid.bundle
   test -f /outbox/wo-001-smoke-uid-logs/trailers.txt
   test -f /outbox/wo-001-smoke-uid-logs/trailers.txt.hmac

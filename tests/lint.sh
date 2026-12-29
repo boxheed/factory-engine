@@ -11,6 +11,7 @@ echo "=== Running static lint checks ==="
 SHELL_FILES=()
 for pattern in \
   "${ENGINE_ROOT}/bin/"*.sh \
+  "${ENGINE_ROOT}/bin/factory" \
   "${ENGINE_ROOT}/lib/"*.sh \
   "${ENGINE_ROOT}/githooks/"* \
   "${ENGINE_ROOT}/tests/"*.sh \

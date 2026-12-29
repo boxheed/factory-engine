@@ -1109,3 +1109,454 @@ factory_verify_file_hmac() {
   fi
   return 0
 }
+
+factory_wo_status() {
+  local wo_path="$1"
+  [[ -f "$wo_path" ]] || return 0
+  tr -d '\r' < "$wo_path" | awk '/^- \*\*Status:\*\*/ { sub(/^- \*\*Status:\*\*[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }'
+}
+
+factory_wo_slug() {
+  local wo_path="$1"
+  basename "$wo_path" .md | tr '[:upper:]' '[:lower:]'
+}
+
+factory_wo_id() {
+  local wo_path="$1"
+  basename "$wo_path" .md | cut -d'-' -f1-2
+}
+
+factory_record_last_wo() {
+  local repo_root="$1"
+  local wo_rel="$2"
+  [[ -n "$repo_root" && -d "$repo_root" && -n "$wo_rel" ]] || return 0
+  local wt_root="${repo_root}/.worktrees"
+  local logs_root="${wt_root}/.logs"
+  local last_file="${logs_root}/.last-wo"
+  if [[ -L "$wt_root" || -L "$logs_root" || -L "$last_file" ]]; then
+    return 0
+  fi
+  mkdir -p "$wt_root" "$logs_root"
+  chmod 0755 "$wt_root" 2>/dev/null || true
+  chmod 0700 "$logs_root" 2>/dev/null || true
+  local tmp_file
+  tmp_file="$(umask 077 && mktemp "${logs_root}/.last-wo.tmp.XXXXXX")" || return 0
+  printf '%s\n' "$wo_rel" > "$tmp_file"
+  chmod 0600 "$tmp_file" 2>/dev/null || true
+  mv -f "$tmp_file" "$last_file"
+}
+
+factory_read_last_wo() {
+  local repo_root="$1"
+  local last_file="${repo_root}/.worktrees/.logs/.last-wo"
+  [[ -f "$last_file" && ! -L "$last_file" ]] || return 1
+  local raw rel
+  raw="$(tr -d '\r' < "$last_file" | head -n 1 || true)"
+  [[ -n "$raw" ]] || return 1
+  rel="$(factory_repo_relpath "$repo_root" "$raw" 2>/dev/null || true)"
+  [[ -n "$rel" && -f "${repo_root}/${rel}" ]] || return 1
+  printf '%s\n' "$rel"
+}
+
+factory_wo_checkpoint_stage() {
+  local repo_root="$1"
+  local wo_slug="$2"
+  local state_file="${repo_root}/.worktrees/.logs/${wo_slug}/stage.state"
+  [[ -f "$state_file" && ! -L "$state_file" ]] || return 0
+  awk -F= '/^RESUME_STAGE=/ {print $2; exit}' "$state_file" 2>/dev/null || true
+}
+
+factory_wo_is_verified() {
+  local repo_root="$1"
+  local wo_file="$2"
+  local wo_slug wt trailers trailer_wo trailer_qa trailer_rv verified_sha wt_sha br_sha
+  wo_slug="$(factory_wo_slug "$wo_file")"
+  wt="${repo_root}/.worktrees/${wo_slug}"
+  trailers="${repo_root}/.worktrees/.logs/${wo_slug}/trailers.txt"
+  [[ -f "${repo_root}/${wo_file}" || -f "${wt}/${wo_file}" ]] || return 1
+  [[ -d "$wt" && ! -L "$wt" ]] || return 1
+  [[ -z "$(factory_guard_git -C "$wt" status --porcelain 2>/dev/null)" ]] || return 1
+  [[ -f "$trailers" && ! -L "$trailers" ]] || return 1
+  trailer_wo="$(awk -F': *' '/^Work-Order:/ {print $2; exit}' "$trailers" || true)"
+  trailer_qa="$(awk -F': *' '/^QA-Verdict:/ {print $2; exit}' "$trailers" || true)"
+  trailer_rv="$(awk -F': *' '/^Review-Verdict:/ {print $2; exit}' "$trailers" || true)"
+  [[ "$trailer_wo" == "$wo_file" && "$trailer_qa" == "PASS" && "$trailer_rv" == "APPROVE" ]] || return 1
+  if [[ "$FACTORY_REQUIRE_HMAC" != "0" ]]; then
+    factory_verify_file_hmac "$trailers" "${trailers}.hmac" >/dev/null 2>&1 || return 1
+  fi
+  verified_sha="$(awk -F': *' '/^Verified-Commit:/ {print $2; exit}' "$trailers" || true)"
+  wt_sha="$(factory_guard_git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)"
+  br_sha="$(factory_guard_git -C "$repo_root" rev-parse --short "feat/${wo_slug}" 2>/dev/null || true)"
+  [[ -n "$verified_sha" && "$wt_sha" == "$verified_sha" && "$br_sha" == "$verified_sha" ]]
+}
+
+_factory_list_wo_files() {
+  local repo_root="$1"
+  local wo_dir="${repo_root}/docs/work-orders"
+  [[ -d "$wo_dir" ]] || return 0
+  local f
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    printf '%s\n' "${f#"${repo_root}/"}"
+  done < <(find "$wo_dir" -maxdepth 1 -type f -name 'WO-[0-9][0-9][0-9]-*.md' 2>/dev/null | sort)
+}
+
+_factory_wo_matches_mode() {
+  local repo_root="$1"
+  local wo_file="$2"
+  local mode="$3"
+  local status slug cp
+  slug="$(factory_wo_slug "$wo_file")"
+  case "$mode" in
+    run)
+      cp="$(factory_wo_checkpoint_stage "$repo_root" "$slug")"
+      [[ -n "$cp" ]] && return 0
+      status="$(factory_wo_status "${repo_root}/${wo_file}")"
+      [[ "$status" == "Approved" || "$status" == "In Progress" ]]
+      ;;
+    ship)
+      factory_wo_is_verified "$repo_root" "$wo_file"
+      ;;
+    draft)
+      status="$(factory_wo_status "${repo_root}/${wo_file}")"
+      [[ "$status" == "Draft" ]]
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+
+_factory_wo_state_label() {
+  local repo_root="$1"
+  local wo_file="$2"
+  local slug cp status
+  slug="$(factory_wo_slug "$wo_file")"
+  if factory_wo_is_verified "$repo_root" "$wo_file"; then
+    printf 'Verified (ready to ship)\n'
+    return 0
+  fi
+  cp="$(factory_wo_checkpoint_stage "$repo_root" "$slug")"
+  if [[ -n "$cp" ]]; then
+    case "$cp" in
+      qa) printf 'Paused at [3/4] QA\n' ;;
+      review) printf 'Paused at [4/4] REVIEW\n' ;;
+      *) printf 'Paused at %s\n' "$cp" ;;
+    esac
+    return 0
+  fi
+  status="$(factory_wo_status "${repo_root}/${wo_file}")"
+  printf '%s\n' "${status:-unknown}"
+}
+
+_factory_select_wo_candidate() {
+  local repo_root="$1"
+  local mode="$2"
+  shift 2
+  local -a candidates=("$@")
+  local count="${#candidates[@]}"
+  if (( count == 1 )); then
+    printf '[resolved] %s\n' "${candidates[0]}" >&2
+    printf '%s\n' "${candidates[0]}"
+    return 0
+  fi
+  if [[ -t 0 ]]; then
+    echo "Select a Work Order (${mode}):" >&2
+    local i=1 wo id label
+    for wo in "${candidates[@]}"; do
+      id="$(factory_wo_id "$wo")"
+      label="$(_factory_wo_state_label "$repo_root" "$wo")"
+      printf '  %d) %-8s %-26s %s\n' "$i" "$id" "[${label}]" "$wo" >&2
+      i=$((i + 1))
+    done
+    local choice=""
+    printf 'Select Work Order [1-%d] (or q to cancel): ' "$count" >&2
+    if ! IFS= read -r choice; then
+      echo "Aborted." >&2
+      return 1
+    fi
+    if [[ "$choice" == "q" || "$choice" == "Q" || -z "$choice" ]]; then
+      echo "Aborted." >&2
+      return 1
+    fi
+    if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= count )); then
+      printf '%s\n' "${candidates[$((choice - 1))]}"
+      return 0
+    fi
+    echo "Error: Invalid selection '${choice}'." >&2
+    return 1
+  fi
+  echo "Error: Multiple Work Orders match (mode: ${mode}); specify one explicitly:" >&2
+  local wo
+  for wo in "${candidates[@]}"; do
+    printf '  %s\n' "$wo" >&2
+  done
+  return 1
+}
+
+factory_resolve_wo() {
+  local repo_root="$1"
+  local query="${2:-}"
+  local mode="${3:-any}"
+  local -a all_wos=()
+  local wo
+
+  while IFS= read -r wo; do
+    [[ -n "$wo" ]] && all_wos+=("$wo")
+  done < <(_factory_list_wo_files "$repo_root")
+
+  # For ship/any modes, also discover verified WOs that exist in .worktrees/ (e.g. cross-branch --allow-branch-mismatch)
+  if [[ "$mode" == "ship" && -d "${repo_root}/.worktrees/.logs" ]]; then
+    local tf t_wo dup existing
+    for tf in "${repo_root}/.worktrees/.logs/"*/trailers.txt; do
+      [[ -f "$tf" && ! -L "$tf" ]] || continue
+      t_wo="$(awk -F': *' '/^Work-Order:/ {print $2; exit}' "$tf" || true)"
+      [[ -n "$t_wo" ]] || continue
+      dup=0
+      for existing in "${all_wos[@]}"; do
+        if [[ "$existing" == "$t_wo" ]]; then
+          dup=1
+          break
+        fi
+      done
+      if (( dup == 0 )); then
+        all_wos+=("$t_wo")
+      fi
+    done
+  fi
+
+  # Non-empty query resolution
+  if [[ -n "$query" ]]; then
+    local query_lc rel slug_q stem_lc short_slug_lc
+    query_lc="$(printf '%s' "$query" | tr '[:upper:]' '[:lower:]')"
+
+    # 1. Last active WO shortcut
+    if [[ "$query" == "-" || "$query" == "@last" ]]; then
+      if rel="$(factory_read_last_wo "$repo_root")"; then
+        printf '%s\n' "$rel"
+        return 0
+      fi
+      echo "Error: No previous Work Order recorded (.worktrees/.logs/.last-wo missing or stale)." >&2
+      return 1
+    fi
+
+    # 2. Explicit path (excluding feat/* branch refs)
+    if [[ "$query" != feat/* && ( "$query" == */* || "$query" == *.md ) ]]; then
+      rel="$(factory_repo_relpath "$repo_root" "$query")" || return 1
+      if [[ ! -f "${repo_root}/${rel}" ]]; then
+        local wt_slug
+        wt_slug="$(factory_wo_slug "$rel")"
+        if [[ "$mode" == "ship" && -f "${repo_root}/.worktrees/${wt_slug}/${rel}" ]]; then
+          printf '%s\n' "$rel"
+          return 0
+        fi
+        echo "Error: Work Order not found: ${rel}" >&2
+        return 1
+      fi
+      printf '%s\n' "$rel"
+      return 0
+    fi
+
+    # 3. Branch ref: feat/<slug>
+    if [[ "$query" == feat/* ]]; then
+      slug_q="${query#feat/}"
+      slug_q="$(printf '%s' "$slug_q" | tr '[:upper:]' '[:lower:]')"
+      factory_validate_wo_slug "$slug_q" || return 1
+      for wo in "${all_wos[@]}"; do
+        if [[ "$(factory_wo_slug "$wo")" == "$slug_q" ]]; then
+          printf '%s\n' "$wo"
+          return 0
+        fi
+      done
+      echo "Error: No Work Order matching branch '${query}' found." >&2
+      return 1
+    fi
+
+    # 4. Numeric ID: 1, 001, wo-1, WO-001, wo1
+    local num="" prefix=""
+    if [[ "$query" =~ ^[0-9]+$ ]]; then
+      num="$query"
+    elif [[ "$query_lc" =~ ^wo-?([0-9]+)$ ]]; then
+      num="${BASH_REMATCH[1]}"
+    fi
+    if [[ -n "$num" && "$num" =~ ^[0-9]{1,6}$ ]]; then
+      prefix="$(printf 'wo-%03d-' "$((10#$num))")"
+      local -a id_matches=()
+      for wo in "${all_wos[@]}"; do
+        stem_lc="$(factory_wo_slug "$wo")"
+        if [[ "$stem_lc" == "${prefix}"* ]]; then
+          id_matches+=("$wo")
+        fi
+      done
+      if (( ${#id_matches[@]} == 1 )); then
+        printf '%s\n' "${id_matches[0]}"
+        return 0
+      elif (( ${#id_matches[@]} > 1 )); then
+        echo "Error: Multiple Work Orders match '${query}':" >&2
+        for wo in "${id_matches[@]}"; do
+          printf '  %s\n' "$wo" >&2
+        done
+        return 1
+      fi
+    fi
+
+    # 5. Exact slug match (full stem wo-001-csv-export or short slug csv-export)
+    local -a exact_matches=()
+    for wo in "${all_wos[@]}"; do
+      stem_lc="$(factory_wo_slug "$wo")"
+      short_slug_lc="$(printf '%s' "$stem_lc" | sed -E 's/^wo-[0-9]{3}-//')"
+      if [[ "$stem_lc" == "$query_lc" || "$short_slug_lc" == "$query_lc" ]]; then
+        exact_matches+=("$wo")
+      fi
+    done
+    if (( ${#exact_matches[@]} == 1 )); then
+      printf '%s\n' "${exact_matches[0]}"
+      return 0
+    elif (( ${#exact_matches[@]} > 1 )); then
+      local -a exact_filtered=()
+      for wo in "${exact_matches[@]}"; do
+        if _factory_wo_matches_mode "$repo_root" "$wo" "$mode"; then
+          exact_filtered+=("$wo")
+        fi
+      done
+      if (( ${#exact_filtered[@]} == 1 )); then
+        printf '%s\n' "${exact_filtered[0]}"
+        return 0
+      fi
+      echo "Error: Multiple Work Orders match '${query}':" >&2
+      for wo in "${exact_matches[@]}"; do
+        printf '  %s\n' "$wo" >&2
+      done
+      return 1
+    fi
+
+    # 6. Case-insensitive substring match
+    local -a sub_matches=()
+    for wo in "${all_wos[@]}"; do
+      stem_lc="$(factory_wo_slug "$wo")"
+      if [[ "$stem_lc" == *"$query_lc"* ]]; then
+        sub_matches+=("$wo")
+      fi
+    done
+    if (( ${#sub_matches[@]} == 1 )); then
+      printf '%s\n' "${sub_matches[0]}"
+      return 0
+    elif (( ${#sub_matches[@]} > 1 )); then
+      local -a sub_filtered=()
+      for wo in "${sub_matches[@]}"; do
+        if _factory_wo_matches_mode "$repo_root" "$wo" "$mode"; then
+          sub_filtered+=("$wo")
+        fi
+      done
+      if (( ${#sub_filtered[@]} == 1 )); then
+        printf '%s\n' "${sub_filtered[0]}"
+        return 0
+      fi
+      echo "Error: Work Order query '${query}' is ambiguous. Matches:" >&2
+      for wo in "${sub_matches[@]}"; do
+        printf '  %s\n' "$wo" >&2
+      done
+      return 1
+    fi
+
+    echo "Error: No Work Order matched '${query}'." >&2
+    if (( ${#all_wos[@]} > 0 )); then
+      echo "Available Work Orders:" >&2
+      local shown=0
+      for wo in "${all_wos[@]}"; do
+        printf '  %s\n' "$wo" >&2
+        shown=$((shown + 1))
+        (( shown >= 8 )) && break
+      done
+    fi
+    return 1
+  fi
+
+  # Zero-argument DWIM resolution
+  local -a candidates=()
+  local cp status slug last_wo
+  case "$mode" in
+    run)
+      # Prioritize resumable checkpoints first
+      for wo in "${all_wos[@]}"; do
+        slug="$(factory_wo_slug "$wo")"
+        cp="$(factory_wo_checkpoint_stage "$repo_root" "$slug")"
+        if [[ -n "$cp" ]]; then
+          candidates+=("$wo")
+        fi
+      done
+      if (( ${#candidates[@]} == 0 )); then
+        for wo in "${all_wos[@]}"; do
+          status="$(factory_wo_status "${repo_root}/${wo}")"
+          if [[ "$status" == "Approved" || "$status" == "In Progress" ]]; then
+            candidates+=("$wo")
+          fi
+        done
+      fi
+      if (( ${#candidates[@]} == 0 )); then
+        echo "Error: No resumable or Approved/In Progress Work Orders found." >&2
+        echo "Plan a new Work Order with: plan-wo.sh <slug>" >&2
+        return 1
+      fi
+      ;;
+    ship)
+      for wo in "${all_wos[@]}"; do
+        if factory_wo_is_verified "$repo_root" "$wo"; then
+          candidates+=("$wo")
+        fi
+      done
+      if (( ${#candidates[@]} == 0 )); then
+        echo "Error: No verified Work Orders ready to ship." >&2
+        echo "Run 'run-wo.sh' to verify an Approved Work Order first." >&2
+        return 1
+      fi
+      ;;
+    draft)
+      for wo in "${all_wos[@]}"; do
+        status="$(factory_wo_status "${repo_root}/${wo}")"
+        if [[ "$status" == "Draft" ]]; then
+          candidates+=("$wo")
+        fi
+      done
+      if (( ${#candidates[@]} == 0 )); then
+        echo "Error: No Draft Work Orders found." >&2
+        echo "Start a new Work Order with: plan-wo.sh <slug>" >&2
+        return 1
+      fi
+      ;;
+    *)
+      if last_wo="$(factory_read_last_wo "$repo_root")"; then
+        printf '%s\n' "$last_wo"
+        return 0
+      fi
+      for wo in "${all_wos[@]}"; do
+        slug="$(factory_wo_slug "$wo")"
+        if [[ -d "${repo_root}/.worktrees/${slug}" || -d "${repo_root}/.worktrees/.logs/${slug}" ]]; then
+          candidates+=("$wo")
+        fi
+      done
+      if (( ${#candidates[@]} == 0 )); then
+        candidates=("${all_wos[@]}")
+      fi
+      if (( ${#candidates[@]} == 0 )); then
+        echo "Error: No Work Orders found under docs/work-orders/." >&2
+        return 1
+      fi
+      ;;
+  esac
+
+  _factory_select_wo_candidate "$repo_root" "$mode" "${candidates[@]}"
+}
+
+factory_term_title() {
+  local title="$1"
+  if [[ -t 2 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+    printf '\033]0;%s\007' "$title" >&2
+  fi
+}
+
+factory_term_bell() {
+  if [[ -t 2 && "${FACTORY_NO_BELL:-0}" != "1" && "${TERM:-dumb}" != "dumb" ]]; then
+    printf '\007' >&2
+  fi
+}

@@ -114,6 +114,22 @@ echo "=== Wiki Seed Summary ==="
 factory_guard_git status --short -- "$WIKI_DIR" 2>/dev/null || true
 factory_guard_git diff --stat "$WIKI_DIR" 2>/dev/null || true
 echo ""
-echo "Inspect the generated pages, then commit and export to your host when happy:"
-echo "  git add ${WIKI_DIR} && git commit -m 'docs(wiki): seed project knowledge base'"
-echo "  export-outbox.sh --name wiki-seed"
+if [[ -t 0 && -n "$(factory_guard_git status --porcelain -- "$WIKI_DIR" 2>/dev/null || true)" ]]; then
+  read -r -p "Commit seeded wiki updates in ${WIKI_DIR} to current branch? [y/N] " SEED_COMMIT || SEED_COMMIT="n"
+  if [[ "$SEED_COMMIT" =~ ^[Yy]$ ]]; then
+    "$_FACTORY_GIT_BIN" add "$WIKI_DIR"
+    "$_FACTORY_GIT_BIN" commit -m "docs(wiki): seed project knowledge base"
+    if [[ -d "$FACTORY_OUTBOX_DIR" && -w "$FACTORY_OUTBOX_DIR" && -x "${SCRIPT_DIR}/export-outbox.sh" ]]; then
+      read -r -p "Export wiki-seed bundle to ${FACTORY_OUTBOX_DIR}/wiki-seed.bundle? [Y/n] " SEED_EXPORT || SEED_EXPORT="n"
+      if [[ ! "$SEED_EXPORT" =~ ^[Nn]$ ]]; then
+        "${SCRIPT_DIR}/export-outbox.sh" --name wiki-seed
+      fi
+    fi
+  else
+    echo "Left edits unstaged in ${WIKI_DIR}. Review before committing."
+  fi
+else
+  echo "Inspect the generated pages, then commit and export to your host when happy:"
+  echo "  git add ${WIKI_DIR} && git commit -m 'docs(wiki): seed project knowledge base'"
+  echo "  export-outbox.sh --name wiki-seed"
+fi

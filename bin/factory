@@ -1,0 +1,615 @@
+#!/usr/bin/env bash
+# Unified front-door CLI for factory-engine.
+# Wraps existing bin/*.sh scripts without replacing them.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+show_help() {
+  cat <<'EOF'
+Usage: factory [command] [args...]
+
+Daily Workflow (inside container):
+  status [--all]         Show branch sync state, Work Orders, outbox bundles, and next step (default)
+  next [--dry-run] [-y]  Show and optionally run the recommended next workflow step
+  plan [flags] <slug>    Create & plan a Work Order (supports --resume, --approve, --run, -y)
+  approve [wo]           Approve and commit an existing Draft Work Order
+  run [flags] [wo]       Run Build -> Verify -> QA -> Review (accepts ID, slug, -/@last, or omit)
+  ship [flags] [wo]      Human-gated review, merge, wiki compile & bundle export
+  logs [wo] [stage]      Inspect Work Order logs (build|verify|qa|review|trailers; --prev, -f)
+  diff [wo] [--stat]     Inspect Work Order branch diff without starting ship-wo.sh
+  clean [flags] [wo]     List or clean worktrees, logs, branches, or caches
+
+Sync, Wiki & Upkeep:
+  sync [branch]          Fast-forward workspace branch from read-only host remote
+  export [flags]         Export non-WO commits to /outbox bundle
+  wiki lint [--fix]      Audit (or safely fix) project knowledge base
+  wiki seed [paths...]   Seed project knowledge base from codebase
+  doctor | check         Run non-interactive container pre-flight check (setup-container.sh --check)
+  setup [flags]          Run interactive container onboarding
+  updates [flags]        Check upstream freshness of agy, obsidian-wiki, and base image
+
+Host Helpers:
+  init [flags] <dir>     Scaffold or onboard a sibling project repository
+  upgrade [flags] [dir]  Audit or upgrade an existing consumer project
+  pull [flags] [bundle]  Pull a shipped bundle from the project's /outbox volume
+
+Examples:
+  factory
+  factory next
+  factory run 1
+  factory logs 1 --prev
+  factory diff 1 --stat
+  factory ship
+EOF
+}
+
+CMD="${1:-status}"
+if [[ $# -gt 0 ]]; then
+  shift
+fi
+
+case "$CMD" in
+  help|-h|--help)
+    show_help
+    exit 0
+    ;;
+  init)
+    exec "${SCRIPT_DIR}/init-project.sh" "$@"
+    ;;
+  upgrade)
+    exec "${SCRIPT_DIR}/upgrade-project.sh" "$@"
+    ;;
+  pull)
+    exec "${SCRIPT_DIR}/pull-outbox.sh" "$@"
+    ;;
+  plan)
+    exec "${SCRIPT_DIR}/plan-wo.sh" "$@"
+    ;;
+  approve)
+    exec "${SCRIPT_DIR}/plan-wo.sh" --approve "$@"
+    ;;
+  run)
+    exec "${SCRIPT_DIR}/run-wo.sh" "$@"
+    ;;
+  ship)
+    exec "${SCRIPT_DIR}/ship-wo.sh" "$@"
+    ;;
+  clean)
+    exec "${SCRIPT_DIR}/clean-wo.sh" "$@"
+    ;;
+  sync)
+    exec "${SCRIPT_DIR}/sync-from-host.sh" "$@"
+    ;;
+  export)
+    exec "${SCRIPT_DIR}/export-outbox.sh" "$@"
+    ;;
+  doctor|check)
+    exec "${SCRIPT_DIR}/setup-container.sh" --check "$@"
+    ;;
+  setup)
+    exec "${SCRIPT_DIR}/setup-container.sh" "$@"
+    ;;
+  updates)
+    exec "${SCRIPT_DIR}/check-updates.sh" "$@"
+    ;;
+  wiki)
+    sub="${1:-}"
+    if [[ -z "$sub" || "$sub" == "-h" || "$sub" == "--help" ]]; then
+      echo "Usage: factory wiki <lint [--fix] | seed [flags] [focus-path ...]>"
+      exit 0
+    fi
+    shift
+    case "$sub" in
+      lint)
+        exec "${SCRIPT_DIR}/lint-wiki.sh" "$@"
+        ;;
+      seed)
+        exec "${SCRIPT_DIR}/seed-wiki.sh" "$@"
+        ;;
+      *)
+        echo "Error: Unknown wiki subcommand '${sub}' (expected 'lint' or 'seed')." >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  status|next|logs|diff)
+    ;;
+  *)
+    echo "Error: Unknown command '${CMD}'." >&2
+    show_help >&2
+    exit 1
+    ;;
+esac
+
+# shellcheck source=lib/common.sh
+source "${SCRIPT_DIR}/../lib/common.sh"
+
+REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
+ORIG_PWD="$PWD"
+cd "$REPO_ROOT"
+
+wo_short_num() {
+  local wo_id
+  wo_id="$(factory_wo_id "$1")"
+  printf '%s' "$wo_id" | sed -E 's/^WO-0*([0-9]+)$/\1/'
+}
+
+wo_status_display() {
+  local wo_file="$1"
+  local slug cp status attempts
+  slug="$(factory_wo_slug "$wo_file")"
+  if factory_worktree_lock_held "$REPO_ROOT" "$slug"; then
+    printf 'Running (locked)\n'
+    return 0
+  fi
+  if factory_wo_is_verified "$REPO_ROOT" "$wo_file"; then
+    printf 'Verified (ready to ship)\n'
+    return 0
+  fi
+  cp="$(factory_wo_checkpoint_stage "$REPO_ROOT" "$slug")"
+  if [[ -n "$cp" ]]; then
+    case "$cp" in
+      qa) printf 'Paused at [3/4] QA\n' ;;
+      review) printf 'Paused at [4/4] REVIEW\n' ;;
+      *) printf 'Paused at %s\n' "$cp" ;;
+    esac
+    return 0
+  fi
+  status="$(factory_wo_status "${REPO_ROOT}/${wo_file}")"
+  if [[ "$status" == "Approved" || "$status" == "In Progress" ]]; then
+    if [[ -f "${REPO_ROOT}/.worktrees/.logs/${slug}/attempts" ]]; then
+      attempts="$(tr -d '[:space:]' < "${REPO_ROOT}/.worktrees/.logs/${slug}/attempts" 2>/dev/null || true)"
+      if [[ "$attempts" =~ ^[0-9]+$ ]] && (( attempts > 0 )); then
+        printf '%s (attempt %s)\n' "$status" "$attempts"
+        return 0
+      fi
+    fi
+  fi
+  printf '%s\n' "${status:-unknown}"
+}
+
+NEXT_DISPLAY=""
+NEXT_CMD_ARR=()
+
+compute_next_action() {
+  NEXT_DISPLAY=""
+  NEXT_CMD_ARR=()
+
+  local current_branch dirty host_behind="0" counts ahead behind
+  current_branch="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")"
+  dirty="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git status --porcelain 2>/dev/null || true)"
+  if [[ "$current_branch" != "HEAD" ]] \
+    && GIT_OPTIONAL_LOCKS=0 factory_guard_git show-ref --verify --quiet "refs/remotes/host/${current_branch}"; then
+    counts="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git rev-list --left-right --count "${current_branch}...host/${current_branch}" 2>/dev/null || echo "0 0")"
+    read -r ahead behind <<< "$counts"
+    host_behind="${behind:-0}"
+    if [[ -z "$dirty" ]] && (( ahead == 0 && host_behind > 0 )); then
+      NEXT_DISPLAY="factory sync"
+      NEXT_CMD_ARR=("${SCRIPT_DIR}/sync-from-host.sh")
+      return 0
+    fi
+  fi
+
+  local -a all_wos=()
+  local wo slug cp status last_wo=""
+  while IFS= read -r wo; do
+    [[ -n "$wo" ]] && all_wos+=("$wo")
+  done < <(_factory_list_wo_files "$REPO_ROOT")
+
+  last_wo="$(factory_read_last_wo "$REPO_ROOT" 2>/dev/null || true)"
+
+  # 2. Verified WO ready to ship
+  for wo in "${all_wos[@]}"; do
+    if factory_wo_is_verified "$REPO_ROOT" "$wo"; then
+      NEXT_DISPLAY="factory ship $(wo_short_num "$wo")"
+      NEXT_CMD_ARR=("${SCRIPT_DIR}/ship-wo.sh" "$wo")
+      return 0
+    fi
+  done
+
+  # 3. Checkpointed WO (stage.state)
+  for wo in "${all_wos[@]}"; do
+    slug="$(factory_wo_slug "$wo")"
+    cp="$(factory_wo_checkpoint_stage "$REPO_ROOT" "$slug")"
+    if [[ -n "$cp" ]]; then
+      NEXT_DISPLAY="factory run $(wo_short_num "$wo")"
+      NEXT_CMD_ARR=("${SCRIPT_DIR}/run-wo.sh" "$wo")
+      return 0
+    fi
+  done
+
+  # 4. Approved / In Progress WO (prefer @last if eligible)
+  if [[ -n "$last_wo" ]]; then
+    status="$(factory_wo_status "${REPO_ROOT}/${last_wo}")"
+    if [[ "$status" == "Approved" || "$status" == "In Progress" ]]; then
+      NEXT_DISPLAY="factory run $(wo_short_num "$last_wo")"
+      NEXT_CMD_ARR=("${SCRIPT_DIR}/run-wo.sh" "$last_wo")
+      return 0
+    fi
+  fi
+  for wo in "${all_wos[@]}"; do
+    status="$(factory_wo_status "${REPO_ROOT}/${wo}")"
+    if [[ "$status" == "Approved" || "$status" == "In Progress" ]]; then
+      NEXT_DISPLAY="factory run $(wo_short_num "$wo")"
+      NEXT_CMD_ARR=("${SCRIPT_DIR}/run-wo.sh" "$wo")
+      return 0
+    fi
+  done
+
+  # 5. Draft WO
+  for wo in "${all_wos[@]}"; do
+    status="$(factory_wo_status "${REPO_ROOT}/${wo}")"
+    if [[ "$status" == "Draft" ]]; then
+      NEXT_DISPLAY="factory approve $(wo_short_num "$wo")"
+      NEXT_CMD_ARR=("${SCRIPT_DIR}/plan-wo.sh" --approve "$wo")
+      return 0
+    fi
+  done
+}
+
+cmd_status() {
+  local show_all=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all)
+        show_all=true
+        shift
+        ;;
+      -h|--help)
+        echo "Usage: factory status [--all]"
+        echo "  --all  Include Done Work Orders instead of summarizing them"
+        exit 0
+        ;;
+      *)
+        echo "Error: Unknown option for status: $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  local current_branch dirty_count sync_note counts ahead behind
+  current_branch="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")"
+  dirty_count="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+  sync_note="no host remote"
+  if [[ "$current_branch" != "HEAD" ]] \
+    && GIT_OPTIONAL_LOCKS=0 factory_guard_git show-ref --verify --quiet "refs/remotes/host/${current_branch}"; then
+    counts="$(GIT_OPTIONAL_LOCKS=0 factory_guard_git rev-list --left-right --count "${current_branch}...host/${current_branch}" 2>/dev/null || echo "0 0")"
+    read -r ahead behind <<< "$counts"
+    if (( ahead == 0 && behind == 0 )); then
+      sync_note="up to date with host/${current_branch}"
+    elif (( ahead > 0 && behind == 0 )); then
+      sync_note="${ahead} ahead of host/${current_branch}"
+    elif (( ahead == 0 && behind > 0 )); then
+      sync_note="${behind} behind host/${current_branch} (run 'factory sync')"
+    else
+      sync_note="${ahead} ahead, ${behind} behind host/${current_branch} (diverged)"
+    fi
+  fi
+
+  echo "=== Factory Status ==="
+  echo "Branch: ${current_branch} (${sync_note}, ${dirty_count} dirty)"
+
+  local -a all_wos=()
+  local wo status label id done_count=0 active_count=0
+  while IFS= read -r wo; do
+    [[ -n "$wo" ]] && all_wos+=("$wo")
+  done < <(_factory_list_wo_files "$REPO_ROOT")
+
+  echo ""
+  echo "Work Orders:"
+  if (( ${#all_wos[@]} == 0 )); then
+    echo "  (none)"
+  else
+    for wo in "${all_wos[@]}"; do
+      status="$(factory_wo_status "${REPO_ROOT}/${wo}")"
+      if [[ "$status" == "Done" && "$show_all" != true ]]; then
+        done_count=$((done_count + 1))
+        continue
+      fi
+      id="$(factory_wo_id "$wo")"
+      label="$(wo_status_display "$wo")"
+      printf '  %-8s %-26s %s\n' "$id" "[${label}]" "$wo"
+      active_count=$((active_count + 1))
+    done
+    if (( done_count > 0 )); then
+      echo "  (${done_count} Done — pass --all to list)"
+    elif (( active_count == 0 )); then
+      echo "  (no active Work Orders)"
+    fi
+  fi
+
+  if [[ -d "$FACTORY_OUTBOX_DIR" && -r "$FACTORY_OUTBOX_DIR" ]]; then
+    local -a bundles=()
+    local b
+    while IFS= read -r b; do
+      [[ -n "$b" ]] && bundles+=("$(basename "$b")")
+    done < <(find "$FACTORY_OUTBOX_DIR" -maxdepth 1 -type f -name '*.bundle' 2>/dev/null | sort)
+    if (( ${#bundles[@]} > 0 )); then
+      echo ""
+      echo "Outbox bundles (${FACTORY_OUTBOX_DIR}):"
+      for b in "${bundles[@]}"; do
+        echo "  ${b}"
+      done
+    fi
+  fi
+
+  compute_next_action
+  echo ""
+  if [[ -n "$NEXT_DISPLAY" ]]; then
+    echo "Suggested next step: ${NEXT_DISPLAY}  (${NEXT_CMD_ARR[*]})"
+  else
+    echo "Suggested next step: All caught up! Start a new Work Order with: factory plan <slug>"
+  fi
+}
+
+cmd_next() {
+  local dry_run=false
+  local assume_yes=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run)
+        dry_run=true
+        shift
+        ;;
+      -y|--yes)
+        assume_yes=true
+        shift
+        ;;
+      -h|--help)
+        echo "Usage: factory next [--dry-run] [-y|--yes]"
+        echo "  --dry-run  Print the next command without running it"
+        echo "  -y, --yes  Run the next command without confirmation"
+        exit 0
+        ;;
+      *)
+        echo "Error: Unknown option for next: $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  compute_next_action
+  if [[ -z "$NEXT_DISPLAY" ]]; then
+    echo "All caught up! Start a new Work Order with: factory plan <slug>"
+    exit 0
+  fi
+
+  if [[ "$dry_run" == true ]]; then
+    printf '%s\n' "${NEXT_CMD_ARR[*]}"
+    exit 0
+  fi
+
+  echo "Next: ${NEXT_DISPLAY}  (${NEXT_CMD_ARR[*]})"
+  if [[ "$assume_yes" != true ]]; then
+    local reply=""
+    read -r -p "Run now? [Y/n] " reply || reply="n"
+    if [[ "$reply" =~ ^[Nn]$ ]]; then
+      echo "Aborted."
+      exit 0
+    fi
+  fi
+  exec "${NEXT_CMD_ARR[@]}"
+}
+
+resolve_wo_with_dir_pref() {
+  local query="$1"
+  local pref="$2"
+  if [[ -n "$query" ]]; then
+    (cd "$ORIG_PWD" && factory_resolve_wo "$REPO_ROOT" "$query" any)
+    return
+  fi
+  local last_wo slug
+  last_wo="$(factory_read_last_wo "$REPO_ROOT" 2>/dev/null || true)"
+  if [[ -n "$last_wo" ]]; then
+    slug="$(factory_wo_slug "$last_wo")"
+    if [[ "$pref" == "logs" && -d "${REPO_ROOT}/.worktrees/.logs/${slug}" ]]; then
+      printf '%s\n' "$last_wo"
+      return 0
+    fi
+    if [[ "$pref" == "diff" ]] && {
+      factory_guard_git show-ref --verify --quiet "refs/heads/feat/${slug}" \
+        || [[ -d "${REPO_ROOT}/.worktrees/${slug}" ]];
+    }; then
+      printf '%s\n' "$last_wo"
+      return 0
+    fi
+  fi
+  local -a candidates=()
+  local wo
+  while IFS= read -r wo; do
+    [[ -n "$wo" ]] || continue
+    slug="$(factory_wo_slug "$wo")"
+    if [[ "$pref" == "logs" && -d "${REPO_ROOT}/.worktrees/.logs/${slug}" ]]; then
+      candidates+=("$wo")
+    elif [[ "$pref" == "diff" ]] && {
+      factory_guard_git show-ref --verify --quiet "refs/heads/feat/${slug}" \
+        || [[ -d "${REPO_ROOT}/.worktrees/${slug}" ]];
+    }; then
+      candidates+=("$wo")
+    fi
+  done < <(_factory_list_wo_files "$REPO_ROOT")
+
+  if (( ${#candidates[@]} > 0 )); then
+    _factory_select_wo_candidate "$REPO_ROOT" "$pref" "${candidates[@]}"
+    return
+  fi
+  factory_resolve_wo "$REPO_ROOT" "" any
+}
+
+cmd_logs() {
+  local wo_arg="" stage_arg="" prev=false follow=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --prev)
+        prev=true
+        shift
+        ;;
+      -f|--follow)
+        follow=true
+        shift
+        ;;
+      -h|--help)
+        echo "Usage: factory logs [work-order] [build|verify|qa|review|trailers] [--prev] [-f|--follow]"
+        exit 0
+        ;;
+      build|verify|qa|review|trailers)
+        if [[ -n "$stage_arg" ]]; then
+          echo "Error: Unexpected stage argument: $1" >&2
+          exit 1
+        fi
+        stage_arg="$1"
+        shift
+        ;;
+      -*)
+        echo "Error: Unknown option for logs: $1" >&2
+        exit 1
+        ;;
+      *)
+        if [[ -n "$wo_arg" ]]; then
+          echo "Error: Unexpected argument for logs: $1" >&2
+          exit 1
+        fi
+        wo_arg="$1"
+        shift
+        ;;
+    esac
+  done
+
+  local wo_file wo_slug log_dir target_file="" cp
+  wo_file="$(resolve_wo_with_dir_pref "$wo_arg" logs)"
+  wo_slug="$(factory_wo_slug "$wo_file")"
+  log_dir="${REPO_ROOT}/.worktrees/.logs/${wo_slug}"
+  if [[ ! -d "$log_dir" ]]; then
+    echo "Error: No logs directory found for '${wo_slug}' (${log_dir})." >&2
+    exit 1
+  fi
+
+  if [[ -n "$stage_arg" ]]; then
+    if [[ "$stage_arg" == "trailers" ]]; then
+      target_file="${log_dir}/trailers.txt"
+    elif [[ "$prev" == true ]]; then
+      target_file="${log_dir}/${stage_arg}.prev.log"
+    else
+      target_file="${log_dir}/${stage_arg}.log"
+    fi
+  elif [[ "$prev" == true ]]; then
+    # Newest *.prev.log
+    local pf
+    for pf in review qa verify build; do
+      if [[ -f "${log_dir}/${pf}.prev.log" ]]; then
+        target_file="${log_dir}/${pf}.prev.log"
+        break
+      fi
+    done
+  else
+    cp="$(factory_wo_checkpoint_stage "$REPO_ROOT" "$wo_slug")"
+    if [[ -n "$cp" && -f "${log_dir}/${cp}.log" ]]; then
+      target_file="${log_dir}/${cp}.log"
+    elif [[ -f "${log_dir}/review.log" && "$(factory_extract_verdict "${log_dir}/review.log")" != "APPROVE" ]]; then
+      target_file="${log_dir}/review.log"
+    elif [[ -f "${log_dir}/qa.log" && "$(factory_extract_verdict "${log_dir}/qa.log")" != "PASS" ]]; then
+      target_file="${log_dir}/qa.log"
+    elif [[ -f "${log_dir}/verify.log" && ! -f "${log_dir}/qa.log" ]]; then
+      target_file="${log_dir}/verify.log"
+    else
+      target_file="$(find "$log_dir" -maxdepth 1 -type f -name '*.log' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | awk '{$1=""; sub(/^ /, ""); print}' || true)"
+      if [[ -z "$target_file" && -f "${log_dir}/trailers.txt" ]]; then
+        target_file="${log_dir}/trailers.txt"
+      fi
+    fi
+  fi
+
+  if [[ -z "$target_file" || ! -f "$target_file" ]]; then
+    echo "Error: Requested log file not found under ${log_dir}." >&2
+    exit 1
+  fi
+
+  echo "=== ${target_file#"${REPO_ROOT}/"} ===" >&2
+  if [[ "$follow" == true ]]; then
+    exec tail -n 100 -f "$target_file"
+  fi
+  cat "$target_file"
+}
+
+cmd_diff() {
+  local wo_arg="" stat_only=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --stat)
+        stat_only=true
+        shift
+        ;;
+      -h|--help)
+        echo "Usage: factory diff [work-order] [--stat]"
+        exit 0
+        ;;
+      -*)
+        echo "Error: Unknown option for diff: $1" >&2
+        exit 1
+        ;;
+      *)
+        if [[ -n "$wo_arg" ]]; then
+          echo "Error: Unexpected argument for diff: $1" >&2
+          exit 1
+        fi
+        wo_arg="$1"
+        shift
+        ;;
+    esac
+  done
+
+  local wo_file wo_slug branch_name wt_dir trailers base_branch origin_head cur_branch
+  wo_file="$(resolve_wo_with_dir_pref "$wo_arg" diff)"
+  wo_slug="$(factory_wo_slug "$wo_file")"
+  branch_name="feat/${wo_slug}"
+  wt_dir="${REPO_ROOT}/.worktrees/${wo_slug}"
+  trailers="${REPO_ROOT}/.worktrees/.logs/${wo_slug}/trailers.txt"
+
+  base_branch=""
+  if [[ -f "$trailers" ]]; then
+    base_branch="$(awk -F': *' '/^Base-Branch:/ {print $2; exit}' "$trailers" || true)"
+  fi
+  if [[ -z "$base_branch" && -d "$wt_dir" ]]; then
+    origin_head="$(factory_guard_git -C "$wt_dir" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+    if [[ "$origin_head" == origin/* ]]; then
+      base_branch="${origin_head#origin/}"
+    fi
+  fi
+  if [[ -z "$base_branch" ]]; then
+    cur_branch="$(factory_guard_git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    if [[ -n "$cur_branch" && "$cur_branch" != "HEAD" && "$cur_branch" != "$branch_name" ]]; then
+      base_branch="$cur_branch"
+    else
+      base_branch="$DEFAULT_BRANCH"
+    fi
+  fi
+
+  local -a diff_args=()
+  if [[ "$stat_only" == true ]]; then
+    diff_args+=(--stat)
+  fi
+
+  if factory_guard_git show-ref --verify --quiet "refs/heads/${branch_name}"; then
+    "$_FACTORY_GIT_BIN" diff "${diff_args[@]}" "${base_branch}...${branch_name}"
+  elif [[ -d "$wt_dir" ]]; then
+    if factory_guard_git -C "$wt_dir" show-ref --verify --quiet "refs/remotes/origin/${base_branch}"; then
+      "$_FACTORY_GIT_BIN" -C "$wt_dir" diff "${diff_args[@]}" "origin/${base_branch}...HEAD"
+    elif factory_guard_git -C "$wt_dir" show-ref --verify --quiet "refs/heads/${base_branch}"; then
+      "$_FACTORY_GIT_BIN" -C "$wt_dir" diff "${diff_args[@]}" "${base_branch}...HEAD"
+    else
+      "$_FACTORY_GIT_BIN" -C "$wt_dir" diff "${diff_args[@]}"
+    fi
+  else
+    echo "Error: Neither branch '${branch_name}' nor worktree '${wt_dir}' exists." >&2
+    exit 1
+  fi
+}
+
+case "$CMD" in
+  status) cmd_status "$@" ;;
+  next)   cmd_next "$@" ;;
+  logs)   cmd_logs "$@" ;;
+  diff)   cmd_diff "$@" ;;
+esac

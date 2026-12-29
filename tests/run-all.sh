@@ -11,6 +11,7 @@ SUITES=(
   "${TESTS_DIR}/test-pipeline.sh"
   "${TESTS_DIR}/test-workspace.sh"
   "${TESTS_DIR}/test-clean.sh"
+  "${TESTS_DIR}/test-usability.sh"
 )
 
 for suite in "${SUITES[@]}"; do

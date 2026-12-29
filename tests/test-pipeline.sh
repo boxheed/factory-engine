@@ -473,12 +473,12 @@ assert_file_exists "${TRAILERS}.hmac" "run-wo.sh generated trailers.txt.hmac"
 assert_contains "$(cat "$TRAILERS")" "QA-Verdict: PASS" "trailers records QA PASS"
 assert_contains "$(cat "$TRAILERS")" "Review-Verdict: APPROVE" "trailers records Review APPROVE"
 
-# Verify ship-wo.sh happy path (show diff=n, no manual edits=y, quota hit=n, confirm=y)
+# Verify ship-wo.sh happy path (confirm=y; Manual-Edits auto-inferred as no)
 OUTBOX1="${TMP1}/outbox"
 mkdir -p "$OUTBOX1"
 (
   cd "$PROJ1"
-  printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX1" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-csv-export.md >/dev/null
+  printf 'y\n' | FACTORY_OUTBOX_DIR="$OUTBOX1" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-csv-export.md >/dev/null
 )
 assert_file_exists "${OUTBOX1}/wo-001-csv-export.bundle" "ship-wo.sh exported verified Git bundle to outbox"
 assert_dir_missing "${PROJ1}/.worktrees/wo-001-csv-export" "ship-wo.sh removed feature worktree"
@@ -569,7 +569,7 @@ assert_contains "$(cat "${PROJ_RETRY}/.worktrees/.logs/wo-001-retry-case/trailer
 
 # --- Test 4: ship-wo.sh blocks stale SHA after unverified commit ---
 git -C "${PROJ_RETRY}/.worktrees/wo-001-retry-case" commit --allow-empty -q -m "chore: unverified commit"
-if (cd "$PROJ_RETRY" && printf 'n\ny\nn\ny\n' | ship-wo.sh docs/work-orders/WO-001-retry-case.md >/dev/null 2>&1); then
+if (cd "$PROJ_RETRY" && printf 'y\n' | ship-wo.sh docs/work-orders/WO-001-retry-case.md >/dev/null 2>&1); then
   fail "ship-wo.sh allowed shipping unverified commit"
 else
   pass "ship-wo.sh blocks shipping when branch SHA changed after verification"
@@ -640,7 +640,7 @@ make_sample_project "$PROJ_ROLL"
   STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-rollback-case.md >/dev/null
 )
 ROLL_PRE_SHA="$(git -C "$PROJ_ROLL" rev-parse HEAD)"
-if (cd "$PROJ_ROLL" && printf 'n\ny\nn\ny\n' | STUB_AGY_SCENARIO=wiki_violation ship-wo.sh docs/work-orders/WO-001-rollback-case.md >/dev/null 2>&1); then
+if (cd "$PROJ_ROLL" && printf 'y\n' | STUB_AGY_SCENARIO=wiki_violation ship-wo.sh docs/work-orders/WO-001-rollback-case.md >/dev/null 2>&1); then
   fail "ship-wo.sh succeeded despite wiki boundary violation"
 else
   pass "ship-wo.sh fails on wiki boundary violation"
@@ -648,7 +648,7 @@ fi
 assert_eq "$(git -C "$PROJ_ROLL" rev-parse HEAD)" "$ROLL_PRE_SHA" "failed ship rolls main back to pre-ship commit"
 assert_eq "$(git -C "$PROJ_ROLL" status --porcelain)" "" "failed ship leaves main working tree clean"
 assert_file_exists "${PROJ_ROLL}/.worktrees/.logs/wo-001-rollback-case/trailers.txt" "failed ship preserves verification record"
-if (cd "$PROJ_ROLL" && printf 'n\ny\nn\ny\n' | STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-rollback-case.md >/dev/null 2>&1); then
+if (cd "$PROJ_ROLL" && printf 'y\n' | STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-rollback-case.md >/dev/null 2>&1); then
   pass "ship-wo.sh can be re-run successfully after a rolled-back failure"
 else
   fail "ship-wo.sh re-run failed after rollback"
@@ -755,7 +755,7 @@ cp "${HMAC_LOG_DIR}/trailers.txt.hmac" "${TMP_HMAC}/trailers.hmac.orig"
 
 # 13a: Tampering with trailers.txt content is rejected
 sed -i 's/^Factory-Attempts: .*/Factory-Attempts: 9/' "${HMAC_LOG_DIR}/trailers.txt"
-if (cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
+if (cd "$PROJ_HMAC" && printf 'y\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
   fail "ship-wo.sh accepted tampered trailers.txt"
 else
   pass "ship-wo.sh rejects tampered trailers.txt"
@@ -764,7 +764,7 @@ fi
 # 13b: Missing trailers.txt.hmac is rejected
 cp "${TMP_HMAC}/trailers.orig" "${HMAC_LOG_DIR}/trailers.txt"
 rm -f "${HMAC_LOG_DIR}/trailers.txt.hmac"
-if (cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
+if (cd "$PROJ_HMAC" && printf 'y\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
   fail "ship-wo.sh accepted trailers.txt without trailers.txt.hmac"
 else
   pass "ship-wo.sh rejects missing trailers.txt.hmac"
@@ -772,7 +772,7 @@ fi
 
 # 13c: Forged trailers.txt.hmac (wrong key) is rejected
 printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' > "${HMAC_LOG_DIR}/trailers.txt.hmac"
-if (cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
+if (cd "$PROJ_HMAC" && printf 'y\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" ship-wo.sh docs/work-orders/WO-001-hmac-case.md >/dev/null 2>&1); then
   fail "ship-wo.sh accepted forged trailers.txt.hmac"
 else
   pass "ship-wo.sh rejects forged trailers.txt.hmac"
@@ -781,7 +781,7 @@ fi
 # 13d: Valid original trailers.txt + trailers.txt.hmac succeeds
 cp "${TMP_HMAC}/trailers.hmac.orig" "${HMAC_LOG_DIR}/trailers.txt.hmac"
 HMAC_SHIP_OUT=""
-if HMAC_SHIP_OUT="$(cd "$PROJ_HMAC" && printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-hmac-case.md 2>&1)"; then
+if HMAC_SHIP_OUT="$(cd "$PROJ_HMAC" && printf 'y\n' | FACTORY_OUTBOX_DIR="$OUTBOX_HMAC" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-hmac-case.md 2>&1)"; then
   pass "ship-wo.sh succeeds with valid trailers.txt and trailers.txt.hmac"
   assert_contains "$HMAC_SHIP_OUT" "HMAC-Signature: VERIFIED (sha256:" "ship-wo.sh prints verified HMAC status"
 else
@@ -1099,7 +1099,7 @@ DEV_TRAILERS="${PROJ_DEV}/.worktrees/.logs/wo-001-dev-flow/trailers.txt"
 assert_contains "$(cat "$DEV_TRAILERS")" "Base-Branch: develop" "run-wo.sh records Base-Branch: develop in trailers.txt"
 (
   cd "$PROJ_DEV"
-  printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_DEV" STUB_AGY_SCENARIO=happy \
+  printf 'y\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_DEV" STUB_AGY_SCENARIO=happy \
     ship-wo.sh docs/work-orders/WO-001-dev-flow.md >/dev/null
 )
 assert_contains "$(cat "${PROJ_DEV}/docs/work-orders/WO-001-dev-flow.md")" "**Status:** Done" "ship-wo.sh on develop marks WO Done"
@@ -1127,7 +1127,7 @@ git -C "$PROJ_MIS" checkout -q -b develop
   env -u DEFAULT_BRANCH STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-mis-flow.md >/dev/null
 )
 git -C "$PROJ_MIS" checkout -q main
-if (cd "$PROJ_MIS" && printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_MIS" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-mis-flow.md >/dev/null 2>&1); then
+if (cd "$PROJ_MIS" && printf 'y\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_MIS" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-mis-flow.md >/dev/null 2>&1); then
   fail "ship-wo.sh allowed shipping develop-verified WO onto main without override"
 else
   pass "ship-wo.sh refuses shipping develop-verified WO onto main"
@@ -1141,7 +1141,7 @@ fi
 assert_file_exists "${PROJ_MIS}/.worktrees/.logs/wo-001-mis-flow/trailers.txt" "refused mismatch preserves trailers.txt"
 (
   cd "$PROJ_MIS"
-  printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_MIS" STUB_AGY_SCENARIO=happy \
+  printf 'y\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_MIS" STUB_AGY_SCENARIO=happy \
     ship-wo.sh --allow-branch-mismatch docs/work-orders/WO-001-mis-flow.md >/dev/null
 )
 assert_contains "$(cat "${PROJ_MIS}/docs/work-orders/WO-001-mis-flow.md")" "**Status:** Done" "ship-wo.sh --allow-branch-mismatch allows intentional cross-branch ship"
@@ -1166,7 +1166,7 @@ sed -i '/^Base-Branch:/d' "$LEG_TRAILERS"
   factory_sign_file_hmac "$LEG_TRAILERS" "${LEG_TRAILERS}.hmac"
 )
 git -C "$PROJ_LEG" checkout -q main
-if (cd "$PROJ_LEG" && printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_LEG" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-legacy-dev.md >/dev/null 2>&1); then
+if (cd "$PROJ_LEG" && printf 'y\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_LEG" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-legacy-dev.md >/dev/null 2>&1); then
   fail "ship-wo.sh allowed shipping legacy develop WO onto main"
 else
   pass "ship-wo.sh legacy origin/HEAD fallback refuses main for develop WO"
@@ -1174,7 +1174,7 @@ fi
 git -C "$PROJ_LEG" checkout -q develop
 (
   cd "$PROJ_LEG"
-  printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_LEG" STUB_AGY_SCENARIO=happy \
+  printf 'y\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_LEG" STUB_AGY_SCENARIO=happy \
     ship-wo.sh docs/work-orders/WO-001-legacy-dev.md >/dev/null
 )
 assert_contains "$(cat "${PROJ_LEG}/docs/work-orders/WO-001-legacy-dev.md")" "**Status:** Done" "ship-wo.sh ships legacy develop WO on develop without re-running run-wo.sh"
@@ -1192,19 +1192,19 @@ git -C "$PROJ_GRD" checkout -q -b develop
   env -u DEFAULT_BRANCH STUB_AGY_SCENARIO=happy run-wo.sh docs/work-orders/WO-001-guard-dev.md >/dev/null
 )
 git -C "$PROJ_GRD" checkout -q main
-if (cd "$PROJ_GRD" && printf 'n\ny\nn\ny\n' | DEFAULT_BRANCH=develop FACTORY_OUTBOX_DIR="$OUTBOX_GRD" STUB_AGY_SCENARIO=happy ship-wo.sh --allow-branch-mismatch docs/work-orders/WO-001-guard-dev.md >/dev/null 2>&1); then
+if (cd "$PROJ_GRD" && printf 'y\n' | DEFAULT_BRANCH=develop FACTORY_OUTBOX_DIR="$OUTBOX_GRD" STUB_AGY_SCENARIO=happy ship-wo.sh --allow-branch-mismatch docs/work-orders/WO-001-guard-dev.md >/dev/null 2>&1); then
   fail "ship-wo.sh ignored explicit DEFAULT_BRANCH=develop pin when on main"
 else
   pass "ship-wo.sh enforces explicit DEFAULT_BRANCH=develop pin"
 fi
 git -C "$PROJ_GRD" checkout -q --detach HEAD
-if (cd "$PROJ_GRD" && printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_GRD" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-guard-dev.md >/dev/null 2>&1); then
+if (cd "$PROJ_GRD" && printf 'y\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_GRD" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-guard-dev.md >/dev/null 2>&1); then
   fail "ship-wo.sh allowed shipping from detached HEAD"
 else
   pass "ship-wo.sh refuses detached HEAD"
 fi
 git -C "$PROJ_GRD" checkout -q feat/wo-001-guard-dev
-if (cd "$PROJ_GRD" && printf 'n\ny\nn\ny\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_GRD" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-guard-dev.md >/dev/null 2>&1); then
+if (cd "$PROJ_GRD" && printf 'y\n' | env -u DEFAULT_BRANCH FACTORY_OUTBOX_DIR="$OUTBOX_GRD" STUB_AGY_SCENARIO=happy ship-wo.sh docs/work-orders/WO-001-guard-dev.md >/dev/null 2>&1); then
   fail "ship-wo.sh allowed shipping feat/wo-001-guard-dev into itself"
 else
   pass "ship-wo.sh refuses shipping feature branch into itself"
@@ -1247,7 +1247,7 @@ else
 fi
 (
   cd "$PROJ_21A"
-  printf 'n\ny\nn\ny\n' | FACTORY_OUTBOX_DIR="$OUTBOX_21A" STUB_AGY_SCENARIO=happy \
+  printf 'y\n' | FACTORY_OUTBOX_DIR="$OUTBOX_21A" STUB_AGY_SCENARIO=happy \
     ship-wo.sh docs/work-orders/WO-001-qa-resume.md >/dev/null
 )
 assert_contains "$(cat "${PROJ_21A}/docs/work-orders/WO-001-qa-resume.md")" "**Status:** Done" "ship-wo.sh ships QA-resumed WO cleanly"

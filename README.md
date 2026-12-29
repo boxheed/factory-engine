@@ -21,6 +21,7 @@ dev/
 │   │       ├── ci.yml           # Lint, unit/stub tests & Docker isolation smoke tests
 │   │       └── maintenance.yml  # Weekly --no-cache rebuild, osv-scanner CVE scan & update alerts
 │   ├── bin/                     # On PATH inside container (/opt/factory/bin)
+│   │   ├── factory              # Unified front-door CLI (status, next, logs, diff, wrappers)
 │   │   ├── init-project.sh      # Host bootstrapper to scaffold/onboard a sibling project
 │   │   ├── upgrade-project.sh   # Host helper to audit/upgrade existing projects safely
 │   │   ├── pull-outbox.sh       # Host helper to pull shipped/exported /outbox bundles safely
@@ -67,27 +68,36 @@ For the full threat model, UID/Git permission matrix, container capability harde
 
 ## Daily Workflow
 
+Use the unified `factory` CLI (or call the underlying `bin/*.sh` scripts directly). Work Order commands (`run`, `ship`, `clean`, `logs`, `diff`, `approve`, `plan --resume`) accept full paths, short IDs (`1`, `001`, `wo-1`), unique slug substrings (`csv`), branch names (`feat/wo-001-...`), `-`/`@last`, or no argument (auto-selecting when unambiguous).
+
+```bash
+factory                  # status dashboard: branch sync, active WOs, outbox, suggested next step
+factory next             # show and confirm the next recommended workflow command (--dry-run, -y)
+factory logs 1           # inspect failing/latest stage log (or: factory logs 1 qa --prev / -f)
+factory diff 1 --stat    # inspect WO branch diff without starting ship-wo.sh
+```
+
 1. **First-time container onboarding (or after container rebuilds):**
    `init-project.sh` seeds your host Git `user.name`/`user.email` into the repo so `setup-workspace.sh` propagates them automatically into `/workspace`, and [templates/devcontainer.json](templates/devcontainer.json) mounts shared `factory-agy-cli` and `factory-agy-config` Docker volumes so your `agy` OAuth sign-in persists across rebuilds and sibling projects. Open a terminal inside the project devcontainer and run:
    ```bash
    setup-container.sh
    ```
-   It verifies `/workspace`, Git identity, `agy` login (or `GEMINI_API_KEY`), role model IDs, and the project contract checks (`setup-container.sh --check` runs non-interactively, and `setup-container.sh --onboard` launches `/factory-onboard` to configure `AGENTS.md` and `scripts/verify.sh`). Stage runs copy allowlisted auth files automatically into each stage's ephemeral `HOME`.
+   It verifies `/workspace`, Git identity, `agy` login (or `GEMINI_API_KEY`), role model IDs, and the project contract checks (`setup-container.sh --check` / `factory doctor` runs non-interactively, and `setup-container.sh --onboard` launches `/factory-onboard` to configure `AGENTS.md` and `scripts/verify.sh`). Stage runs copy allowlisted auth files automatically into each stage's ephemeral `HOME`.
 2. **Plan a Work Order:**
    ```bash
-   plan-wo.sh csv-export
+   factory plan csv-export    # or: plan-wo.sh csv-export (--resume / --approve / --run / -y)
    ```
-   Inside `agy`, run `/factory-plan docs/work-orders/WO-001-csv-export.md`, then exit and confirm approval to commit the Work Order.
+   Inside `agy`, run `/factory-plan docs/work-orders/WO-001-csv-export.md`, then exit and confirm approval to commit the Work Order (and optionally start the pipeline right away).
 3. **Run the automated factory pipeline (`build` -> `verify.sh` -> `qa` -> `review`):**
    ```bash
-   run-wo.sh docs/work-orders/WO-001-csv-export.md
+   factory run 1              # or: run-wo.sh docs/work-orders/WO-001-csv-export.md
    ```
    By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. It also checkpoints passed stages in `.worktrees/.logs/<slug>/stage.state`: after a QA or Review timeout/crash (or uncommitted-QA exit), re-running `run-wo.sh` automatically resumes at `[3/4] QA` or `[4/4] REVIEW` without re-running already-passed stages (preserving in-scope `tests/acceptance/` drafts for QA). Override retry limits with `--max-attempts N` (e.g. `run-wo.sh --max-attempts 1 ...`), or pass `--fresh` to wipe the worktree, checkpoint, and logs and restart cleanly from Attempt 1.
 4. **Ship locally and pull onto your host:**
    ```bash
-   ship-wo.sh docs/work-orders/WO-001-csv-export.md
+   factory ship 1             # or: ship-wo.sh (auto-selects when one verified WO is ready)
    ```
-   By default, [templates/devcontainer.json](templates/devcontainer.json) mounts `/outbox` as a Docker named volume (`<project>-outbox`), so pull the verified bundle onto your host using either approach:
+   `ship-wo.sh` auto-infers `Manual-Edits` from commit authors and presents a single review loop (`[y]es / [n]o / [d]iff / [r]eview / [q]a / [v]erify / [m]etadata`), plus `--yes`, `--manual-edits`/`--no-manual-edits`, and `--quota-hit` flags. By default, [templates/devcontainer.json](templates/devcontainer.json) mounts `/outbox` as a Docker named volume (`<project>-outbox`), so pull the verified bundle onto your host using either approach:
    - **Default named volume (recommended host helper):** Run from `<your-project>` on the host (Git Bash, macOS, or Linux):
      ```bash
      ../factory-engine/bin/pull-outbox.sh          # or: --list / <wo-slug>

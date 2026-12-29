@@ -6,6 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 ALLOW_BRANCH_MISMATCH=false
+ASSUME_YES=false
+MANUAL_EDITS_OVERRIDE=""
+QUOTA_HIT="no"
 WO_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -13,10 +16,39 @@ while [[ $# -gt 0 ]]; do
       ALLOW_BRANCH_MISMATCH=true
       shift
       ;;
+    -y|--yes)
+      ASSUME_YES=true
+      shift
+      ;;
+    --manual-edits)
+      if [[ "$MANUAL_EDITS_OVERRIDE" == "no" ]]; then
+        echo "Error: --manual-edits and --no-manual-edits cannot be combined." >&2
+        exit 1
+      fi
+      MANUAL_EDITS_OVERRIDE="yes"
+      shift
+      ;;
+    --no-manual-edits)
+      if [[ "$MANUAL_EDITS_OVERRIDE" == "yes" ]]; then
+        echo "Error: --manual-edits and --no-manual-edits cannot be combined." >&2
+        exit 1
+      fi
+      MANUAL_EDITS_OVERRIDE="no"
+      shift
+      ;;
+    --quota-hit)
+      QUOTA_HIT="yes"
+      shift
+      ;;
     -h|--help)
-      echo "Usage: ship-wo.sh [--allow-branch-mismatch] <path-to-work-order>"
+      echo "Usage: ship-wo.sh [--allow-branch-mismatch] [-y|--yes] [--manual-edits|--no-manual-edits] [--quota-hit] [work-order]"
+      echo "  [work-order]             Path, ID (1, WO-001), slug, feat/<slug>, or -/@last (omitted: auto-select/pick)"
       echo "  --allow-branch-mismatch  Allow shipping into a branch different from the verified Base-Branch"
-      echo "Example: ship-wo.sh docs/work-orders/WO-001-csv-export.md"
+      echo "  -y, --yes                Skip interactive review prompt and ship after verification checks pass"
+      echo "  --manual-edits           Record Manual-Edits: yes (overrides auto-detection)"
+      echo "  --no-manual-edits        Record Manual-Edits: no (overrides auto-detection)"
+      echo "  --quota-hit              Record Quota-Hit: yes (default: no)"
+      echo "Example: ship-wo.sh 1"
       exit 0
       ;;
     -*)
@@ -34,18 +66,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$WO_ARG" ]]; then
-  echo "Usage: ship-wo.sh [--allow-branch-mismatch] <path-to-work-order>"
-  echo "Example: ship-wo.sh docs/work-orders/WO-001-csv-export.md"
-  exit 1
-fi
-
 REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
-WO_FILE="$(factory_repo_relpath "$REPO_ROOT" "$WO_ARG")"
+WO_FILE="$(factory_resolve_wo "$REPO_ROOT" "$WO_ARG" ship)"
 cd "$REPO_ROOT"
 
-WO_SLUG="$(basename "$WO_FILE" .md | tr '[:upper:]' '[:lower:]')"
-WO_ID="$(basename "$WO_FILE" .md | cut -d'-' -f1-2)"
+WO_SLUG="$(factory_wo_slug "$WO_FILE")"
+WO_ID="$(factory_wo_id "$WO_FILE")"
 BRANCH_NAME="feat/${WO_SLUG}"
 WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"
 LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
@@ -150,6 +176,21 @@ if [[ -d "$WIKI_DIR" ]]; then
   factory_validate_models "$WIKI_MODEL"
 fi
 
+if [[ -n "$MANUAL_EDITS_OVERRIDE" ]]; then
+  MANUAL_EDITS="$MANUAL_EDITS_OVERRIDE"
+  MANUAL_EDITS_SOURCE="flag"
+else
+  AUTHOR_EMAILS="$(factory_guard_git log --format=%ae "${TARGET_BRANCH}..${BRANCH_NAME}" 2>/dev/null || true)"
+  NON_FACTORY_AUTHORS="$(printf '%s\n' "$AUTHOR_EMAILS" | awk 'NF > 0 && $0 !~ /^factory-(build|qa|review|wiki)@local$/')"
+  if [[ -n "$AUTHOR_EMAILS" && -z "$NON_FACTORY_AUTHORS" ]]; then
+    MANUAL_EDITS="no"
+    MANUAL_EDITS_SOURCE="auto"
+  else
+    MANUAL_EDITS="yes"
+    MANUAL_EDITS_SOURCE="auto: non-factory commit detected"
+  fi
+fi
+
 echo "=== Diff Summary (${TARGET_BRANCH}...${BRANCH_NAME}) ==="
 git diff --stat "${TARGET_BRANCH}...${BRANCH_NAME}"
 
@@ -157,34 +198,69 @@ echo ""
 echo "=== Factory Provenance ==="
 cat "$TRAILERS_FILE"
 echo "HMAC-Signature: ${HMAC_STATUS}"
+echo "Metadata: Manual-Edits=${MANUAL_EDITS} (${MANUAL_EDITS_SOURCE}), Quota-Hit=${QUOTA_HIT}"
 
-echo ""
-read -r -p "View full diff before deciding? [y/N] " SHOW_DIFF
-if [[ "$SHOW_DIFF" =~ ^[Yy]$ ]]; then
-  git diff "${TARGET_BRANCH}...${BRANCH_NAME}"
-fi
-
-echo ""
-read -r -p "Merged without manual edits? [Y/n] " NO_MANUAL
-if [[ "$NO_MANUAL" =~ ^[Nn]$ ]]; then
-  MANUAL_EDITS="yes"
-else
-  MANUAL_EDITS="no"
-fi
-
-echo ""
-read -r -p "Hit quota limit during this Work Order? [y/N] " HIT_QUOTA
-if [[ "$HIT_QUOTA" =~ ^[Yy]$ ]]; then
-  QUOTA_HIT="yes"
-else
-  QUOTA_HIT="no"
-fi
-
-echo ""
-read -r -p "Merge ${BRANCH_NAME} into local ${TARGET_BRANCH}, compile to wiki, and clean up? [y/N] " CONFIRM
-if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
-  echo "Aborted. Worktree left intact at ${WORKTREE_DIR}."
-  exit 0
+if [[ "$ASSUME_YES" != true ]]; then
+  echo ""
+  while true; do
+    if ! read -r -p "Ship ${BRANCH_NAME} -> ${TARGET_BRANCH}? [y]es / [n]o / [d]iff / [r]eview / [q]a / [v]erify / [m]etadata: " ACTION; then
+      echo "Aborted. Worktree left intact at ${WORKTREE_DIR}."
+      exit 0
+    fi
+    ACTION="$(printf '%s' "$ACTION" | tr '[:upper:]' '[:lower:]')"
+    case "$ACTION" in
+      y|yes)
+        break
+        ;;
+      n|no|"")
+        echo "Aborted. Worktree left intact at ${WORKTREE_DIR}."
+        exit 0
+        ;;
+      d|diff)
+        git diff "${TARGET_BRANCH}...${BRANCH_NAME}"
+        ;;
+      r|review)
+        if [[ -f "${LOG_DIR}/review.log" ]]; then
+          cat "${LOG_DIR}/review.log"
+        else
+          echo "Note: No review.log found at ${LOG_DIR}/review.log."
+        fi
+        ;;
+      q|qa)
+        if [[ -f "${LOG_DIR}/qa.log" ]]; then
+          cat "${LOG_DIR}/qa.log"
+        else
+          echo "Note: No qa.log found at ${LOG_DIR}/qa.log."
+        fi
+        ;;
+      v|verify)
+        if [[ -f "${LOG_DIR}/verify.log" ]]; then
+          cat "${LOG_DIR}/verify.log"
+        else
+          echo "Note: No verify.log found at ${LOG_DIR}/verify.log."
+        fi
+        ;;
+      m|metadata)
+        read -r -p "Manual edits made? [y/N] " META_MANUAL || META_MANUAL=""
+        if [[ "$META_MANUAL" =~ ^[Yy]$ ]]; then
+          MANUAL_EDITS="yes"
+        else
+          MANUAL_EDITS="no"
+        fi
+        MANUAL_EDITS_SOURCE="user"
+        read -r -p "Hit quota limit during this Work Order? [y/N] " META_QUOTA || META_QUOTA=""
+        if [[ "$META_QUOTA" =~ ^[Yy]$ ]]; then
+          QUOTA_HIT="yes"
+        else
+          QUOTA_HIT="no"
+        fi
+        echo "Metadata: Manual-Edits=${MANUAL_EDITS} (${MANUAL_EDITS_SOURCE}), Quota-Hit=${QUOTA_HIT}"
+        ;;
+      *)
+        echo "Choices: y (ship), n (abort), d (diff), r (review log), q (qa log), v (verify log), m (metadata)"
+        ;;
+    esac
+  done
 fi
 
 PRE_SHIP_SHA="$(factory_guard_git rev-parse --short HEAD)"
@@ -350,8 +426,9 @@ fi
 
 echo "=== Shipped ${WO_ID} locally to ${TARGET_BRANCH} ==="
 if [[ -n "$BUNDLE_PATH" ]]; then
-  echo "To pull into your host repository from the bundle:"
-  echo "  git pull ${BUNDLE_PATH} ${TARGET_BRANCH}"
+  echo "To pull into your host repository (from the project root on the host):"
+  echo "  ../factory-engine/bin/pull-outbox.sh ${WO_SLUG}"
+  echo "  (Or if /outbox is a host bind mount: git pull ${BUNDLE_PATH} ${TARGET_BRANCH})"
 else
   echo "When ready to publish: git push origin ${TARGET_BRANCH}"
 fi

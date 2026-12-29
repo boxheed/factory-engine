@@ -5,52 +5,84 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-if [[ $# -lt 1 ]]; then
-  echo "Usage: plan-wo.sh <short-slug>"
-  echo "Example: plan-wo.sh csv-export"
-  exit 1
-fi
+usage() {
+  cat <<'EOF'
+Usage:
+  plan-wo.sh [--run] [-y|--yes] <short-slug>
+  plan-wo.sh --resume [--run] [-y|--yes] [work-order]
+  plan-wo.sh --approve [--run] [-y|--yes] [work-order]
+  plan-wo.sh -h | --help
 
-RAW_SLUG="$1"
-SLUG="$(echo "$RAW_SLUG" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g')"
-if [[ -z "$SLUG" ]]; then
-  echo "Error: Slug '${RAW_SLUG}' produced an empty Work Order slug. Use at least one alphanumeric character." >&2
+Options:
+  --resume [wo]   Resume interactive planning on an existing Draft Work Order
+  --approve [wo]  Approve and commit an existing Draft Work Order without launching agy
+  --run           Run run-wo.sh immediately after approving and committing
+  -y, --yes       Auto-confirm approving and committing the Work Order
+  -h, --help      Show this help message and exit
+
+Examples:
+  plan-wo.sh csv-export
+  plan-wo.sh --resume 1
+  plan-wo.sh --approve csv
+  plan-wo.sh --run csv-export
+EOF
+}
+
+RESUME_MODE=false
+APPROVE_MODE=false
+RUN_AFTER=false
+ASSUME_YES=false
+TARGET_ARG=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --resume)
+      RESUME_MODE=true
+      shift
+      ;;
+    --approve)
+      APPROVE_MODE=true
+      shift
+      ;;
+    --run)
+      RUN_AFTER=true
+      shift
+      ;;
+    -y|--yes)
+      ASSUME_YES=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "Error: Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      if [[ -n "$TARGET_ARG" ]]; then
+        echo "Error: Unexpected argument: $1" >&2
+        usage >&2
+        exit 1
+      fi
+      TARGET_ARG="$1"
+      shift
+      ;;
+  esac
+done
+
+if [[ "$RESUME_MODE" == true && "$APPROVE_MODE" == true ]]; then
+  echo "Error: --resume and --approve cannot be combined." >&2
   exit 1
 fi
 
 REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
+ORIG_PWD="$PWD"
 cd "$REPO_ROOT"
 
-TEMPLATE="docs/work-orders/TEMPLATE.md"
-
-if [[ ! -f "$TEMPLATE" ]]; then
-  echo "Error: Template not found at ${TEMPLATE}" >&2
-  exit 1
-fi
-
-factory_validate_models "$PLAN_MODEL"
 factory_enforce_hooks_path
-
-LAST_NUM="$(find docs/work-orders -maxdepth 1 -name 'WO-[0-9][0-9][0-9]-*.md' \
-  | sed -E 's|.*/WO-([0-9]{3})-.*|\1|' \
-  | sort -n \
-  | tail -n 1 || true)"
-
-NEXT_NUM="$(printf "%03d" $((10#${LAST_NUM:-0} + 1)))"
-WO_ID="WO-${NEXT_NUM}"
-WO_FILE="docs/work-orders/${WO_ID}-${SLUG}.md"
-BRANCH_NAME="feat/wo-${NEXT_NUM}-${SLUG}"
-
-cp "$TEMPLATE" "$WO_FILE"
-sed -i "s/WO-000/${WO_ID}/g" "$WO_FILE"
-sed -i "s|feat/wo-000-short-name|${BRANCH_NAME}|g" "$WO_FILE"
-
-echo "=== Created ${WO_FILE} ==="
-echo "Launching interactive planner (${PLAN_MODEL})."
-echo "Inside agy, run:"
-echo "  /factory-plan ${WO_FILE} (consult ${WIKI_DIR}/index.md first)"
-echo "Exit agy when the Work Order is ready."
-echo ""
 
 snapshot_adrs() {
   [[ -d docs/adrs ]] || return 0
@@ -69,18 +101,101 @@ snapshot_adrs() {
 }
 
 declare -A ADR_BEFORE_HASH=()
-while IFS=$'\t' read -r _adr_hash _adr_path; do
-  [[ -n "$_adr_path" ]] && ADR_BEFORE_HASH["$_adr_path"]="$_adr_hash"
-done < <(snapshot_adrs)
-
-factory_launch_interactive "$PLAN_MODEL"
-
 PLAN_ADRS=()
-while IFS=$'\t' read -r _adr_hash _adr_path; do
-  if [[ -n "$_adr_path" && "${ADR_BEFORE_HASH["$_adr_path"]:-}" != "$_adr_hash" ]]; then
-    PLAN_ADRS+=("$_adr_path")
+
+if [[ "$RESUME_MODE" == true || "$APPROVE_MODE" == true ]]; then
+  WO_FILE="$(cd "$ORIG_PWD" && factory_resolve_wo "$REPO_ROOT" "$TARGET_ARG" draft)"
+  WO_STATUS="$(factory_wo_status "$WO_FILE")"
+  if [[ "$WO_STATUS" != "Draft" ]]; then
+    echo "Error: Work Order '${WO_FILE}' has status '${WO_STATUS:-missing}' (expected 'Draft')." >&2
+    exit 1
   fi
-done < <(snapshot_adrs)
+  WO_ID="$(factory_wo_id "$WO_FILE")"
+  WO_SLUG="$(factory_wo_slug "$WO_FILE")"
+  NEXT_NUM="$(printf '%s' "$WO_ID" | sed -E 's/^WO-//')"
+  SLUG="$(printf '%s' "$WO_SLUG" | sed -E 's/^wo-[0-9]{3}-//')"
+  factory_record_last_wo "$REPO_ROOT" "$WO_FILE"
+
+  if [[ "$RESUME_MODE" == true ]]; then
+    factory_validate_models "$PLAN_MODEL"
+    echo "=== Resuming ${WO_FILE} ==="
+    echo "Launching interactive planner (${PLAN_MODEL})."
+    echo "Inside agy, run:"
+    echo "  /factory-plan ${WO_FILE} (consult ${WIKI_DIR}/index.md first)"
+    echo "Exit agy when the Work Order is ready."
+    echo ""
+
+    while IFS=$'\t' read -r _adr_hash _adr_path; do
+      [[ -n "$_adr_path" ]] && ADR_BEFORE_HASH["$_adr_path"]="$_adr_hash"
+    done < <(snapshot_adrs)
+
+    factory_launch_interactive "$PLAN_MODEL"
+
+    while IFS=$'\t' read -r _adr_hash _adr_path; do
+      if [[ -n "$_adr_path" && "${ADR_BEFORE_HASH["$_adr_path"]:-}" != "$_adr_hash" ]]; then
+        PLAN_ADRS+=("$_adr_path")
+      fi
+    done < <(snapshot_adrs)
+  else
+    while IFS=$'\t' read -r _adr_hash _adr_path; do
+      [[ -n "$_adr_path" ]] && PLAN_ADRS+=("$_adr_path")
+    done < <(snapshot_adrs)
+  fi
+else
+  if [[ -z "$TARGET_ARG" ]]; then
+    usage >&2
+    exit 1
+  fi
+
+  RAW_SLUG="$TARGET_ARG"
+  SLUG="$(echo "$RAW_SLUG" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g')"
+  if [[ -z "$SLUG" ]]; then
+    echo "Error: Slug '${RAW_SLUG}' produced an empty Work Order slug. Use at least one alphanumeric character." >&2
+    exit 1
+  fi
+
+  TEMPLATE="docs/work-orders/TEMPLATE.md"
+  if [[ ! -f "$TEMPLATE" ]]; then
+    echo "Error: Template not found at ${TEMPLATE}" >&2
+    exit 1
+  fi
+
+  factory_validate_models "$PLAN_MODEL"
+
+  LAST_NUM="$(find docs/work-orders -maxdepth 1 -name 'WO-[0-9][0-9][0-9]-*.md' \
+    | sed -E 's|.*/WO-([0-9]{3})-.*|\1|' \
+    | sort -n \
+    | tail -n 1 || true)"
+
+  NEXT_NUM="$(printf "%03d" $((10#${LAST_NUM:-0} + 1)))"
+  WO_ID="WO-${NEXT_NUM}"
+  WO_FILE="docs/work-orders/${WO_ID}-${SLUG}.md"
+  BRANCH_NAME="feat/wo-${NEXT_NUM}-${SLUG}"
+
+  cp "$TEMPLATE" "$WO_FILE"
+  sed -i "s/WO-000/${WO_ID}/g" "$WO_FILE"
+  sed -i "s|feat/wo-000-short-name|${BRANCH_NAME}|g" "$WO_FILE"
+  factory_record_last_wo "$REPO_ROOT" "$WO_FILE"
+
+  echo "=== Created ${WO_FILE} ==="
+  echo "Launching interactive planner (${PLAN_MODEL})."
+  echo "Inside agy, run:"
+  echo "  /factory-plan ${WO_FILE} (consult ${WIKI_DIR}/index.md first)"
+  echo "Exit agy when the Work Order is ready."
+  echo ""
+
+  while IFS=$'\t' read -r _adr_hash _adr_path; do
+    [[ -n "$_adr_path" ]] && ADR_BEFORE_HASH["$_adr_path"]="$_adr_hash"
+  done < <(snapshot_adrs)
+
+  factory_launch_interactive "$PLAN_MODEL"
+
+  while IFS=$'\t' read -r _adr_hash _adr_path; do
+    if [[ -n "$_adr_path" && "${ADR_BEFORE_HASH["$_adr_path"]:-}" != "$_adr_hash" ]]; then
+      PLAN_ADRS+=("$_adr_path")
+    fi
+  done < <(snapshot_adrs)
+fi
 
 echo ""
 if (( ${#PLAN_ADRS[@]} > 0 )); then
@@ -89,9 +204,17 @@ if (( ${#PLAN_ADRS[@]} > 0 )); then
   for adr in "${PLAN_ADRS[@]}"; do
     echo "  - ${adr}"
   done
-  read -r -p "Mark ${WO_FILE} as Approved and commit these files to current branch? [y/N] " REPLY
+  if [[ "$ASSUME_YES" == true ]]; then
+    REPLY="y"
+  else
+    read -r -p "Mark ${WO_FILE} as Approved and commit these files to current branch? [y/N] " REPLY
+  fi
 else
-  read -r -p "Mark ${WO_FILE} as Approved and commit to current branch? [y/N] " REPLY
+  if [[ "$ASSUME_YES" == true ]]; then
+    REPLY="y"
+  else
+    read -r -p "Mark ${WO_FILE} as Approved and commit to current branch? [y/N] " REPLY
+  fi
 fi
 
 if [[ "$REPLY" =~ ^[Yy]$ ]]; then
@@ -106,8 +229,19 @@ if [[ "$REPLY" =~ ^[Yy]$ ]]; then
   else
     git commit -m "docs(wo): approve ${WO_ID} (${SLUG})" -- "${FILES_TO_COMMIT[@]}"
   fi
-  echo "Committed. Next step:"
-  echo "  run-wo.sh ${WO_FILE}"
+  if [[ "$RUN_AFTER" == true ]]; then
+    exec "${SCRIPT_DIR}/run-wo.sh" "$WO_FILE"
+  elif [[ -t 0 && "$ASSUME_YES" != true ]]; then
+    read -r -p "Run factory pipeline now? [y/N] " RUN_NOW || RUN_NOW="n"
+    if [[ "$RUN_NOW" =~ ^[Yy]$ ]]; then
+      exec "${SCRIPT_DIR}/run-wo.sh" "$WO_FILE"
+    fi
+    echo "Next step:"
+    echo "  factory run ${NEXT_NUM}  (or: run-wo.sh ${WO_FILE})"
+  else
+    echo "Committed. Next step:"
+    echo "  run-wo.sh ${WO_FILE}"
+  fi
 else
   if (( ${#PLAN_ADRS[@]} > 0 )); then
     echo "Left ${WO_FILE} (Draft) and ${#PLAN_ADRS[@]} ADR(s) uncommitted. Review and commit before running run-wo.sh."

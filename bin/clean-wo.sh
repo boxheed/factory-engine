@@ -135,27 +135,77 @@ if [[ "$CLEAR_CACHES" == true ]]; then
   exit 0
 fi
 
+REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
+ORIG_PWD="$PWD"
+cd "$REPO_ROOT"
+
 if [[ -z "$TARGET" ]]; then
-  usage >&2
-  exit 1
+  if [[ -t 0 ]]; then
+    declare -A PICK_SEEN=()
+    shopt -s nullglob
+    for entry in "${REPO_ROOT}/.worktrees/"*; do
+      name="$(basename "$entry")"
+      [[ "$name" == ".logs" ]] && continue
+      if factory_validate_wo_slug "$name" >/dev/null 2>&1; then
+        PICK_SEEN["$name"]=1
+      fi
+    done
+    if [[ -d "${REPO_ROOT}/.worktrees/.logs" ]]; then
+      for entry in "${REPO_ROOT}/.worktrees/.logs/"*; do
+        name="$(basename "$entry")"
+        if factory_validate_wo_slug "$name" >/dev/null 2>&1; then
+          PICK_SEEN["$name"]=1
+        fi
+      done
+    fi
+    shopt -u nullglob
+    if (( ${#PICK_SEEN[@]} == 0 )); then
+      echo "No Work Order worktrees found under .worktrees/."
+      exit 0
+    fi
+    mapfile -t PICK_SLUGS < <(printf '%s\n' "${!PICK_SEEN[@]}" | sort)
+    echo "Select a worktree/log entry to clean:" >&2
+    pick_i=1
+    for pslug in "${PICK_SLUGS[@]}"; do
+      printf '  %d) %s\n' "$pick_i" "$pslug" >&2
+      pick_i=$((pick_i + 1))
+    done
+    pick_choice=""
+    printf 'Select entry [1-%d] (or q to cancel): ' "${#PICK_SLUGS[@]}" >&2
+    if ! IFS= read -r pick_choice || [[ "$pick_choice" == "q" || "$pick_choice" == "Q" || -z "$pick_choice" ]]; then
+      echo "Aborted." >&2
+      exit 0
+    fi
+    if [[ "$pick_choice" =~ ^[0-9]+$ ]] && (( pick_choice >= 1 && pick_choice <= ${#PICK_SLUGS[@]} )); then
+      TARGET="${PICK_SLUGS[$((pick_choice - 1))]}"
+    else
+      echo "Error: Invalid selection '${pick_choice}'." >&2
+      exit 1
+    fi
+  else
+    usage >&2
+    exit 1
+  fi
 fi
 
-REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
-
-if [[ "$TARGET" == */* || "$TARGET" == *.md ]]; then
-  REL_PATH="$(factory_repo_relpath "$REPO_ROOT" "$TARGET")"
+if [[ "$TARGET" == feat/* ]]; then
+  WO_SLUG="$(printf '%s' "${TARGET#feat/}" | tr '[:upper:]' '[:lower:]')"
+elif [[ "$TARGET" == */* || "$TARGET" == *.md ]]; then
+  REL_PATH="$(cd "$ORIG_PWD" && factory_repo_relpath "$REPO_ROOT" "$TARGET")"
   if [[ "$REL_PATH" != *.md || ! -f "${REPO_ROOT}/${REL_PATH}" ]]; then
     echo "Error: Work Order file not found: ${TARGET}" >&2
     exit 1
   fi
-  WO_SLUG="$(basename "$REL_PATH" .md | tr '[:upper:]' '[:lower:]')"
+  WO_SLUG="$(factory_wo_slug "$REL_PATH")"
 else
-  WO_SLUG="$(printf '%s' "$TARGET" | tr '[:upper:]' '[:lower:]')"
+  if resolved_wo="$(factory_resolve_wo "$REPO_ROOT" "$TARGET" any 2>/dev/null)"; then
+    WO_SLUG="$(factory_wo_slug "$resolved_wo")"
+  else
+    WO_SLUG="$(printf '%s' "$TARGET" | tr '[:upper:]' '[:lower:]')"
+  fi
 fi
 
 factory_validate_wo_slug "$WO_SLUG"
-
-cd "$REPO_ROOT"
 
 BRANCH_NAME="feat/${WO_SLUG}"
 WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"

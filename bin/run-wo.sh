@@ -27,10 +27,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: run-wo.sh [--fresh] [--max-attempts N] <path-to-work-order>"
+      echo "Usage: run-wo.sh [--fresh] [--max-attempts N] [work-order]"
+      echo "  [work-order]      Path, ID (1, WO-001), slug, feat/<slug>, or -/@last (omitted: auto-select/pick)"
       echo "  --fresh           Clear existing worktree and logs for this Work Order before running"
       echo "  --max-attempts N  Maximum retryable attempts (default: ${FACTORY_MAX_ATTEMPTS:-3})"
-      echo "Example: run-wo.sh docs/work-orders/WO-001-csv-export.md"
+      echo "Example: run-wo.sh 1"
       exit 0
       ;;
     -*)
@@ -48,30 +49,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$WO_ARG" ]]; then
-  echo "Usage: run-wo.sh [--fresh] [--max-attempts N] <path-to-work-order>"
-  echo "Example: run-wo.sh docs/work-orders/WO-001-csv-export.md"
-  exit 1
-fi
-
 if [[ ! "$MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
   echo "Error: --max-attempts must be a positive integer (got '${MAX_ATTEMPTS}')." >&2
   exit 1
 fi
 
 REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
-WO_FILE="$(factory_repo_relpath "$REPO_ROOT" "$WO_ARG")"
+WO_FILE="$(factory_resolve_wo "$REPO_ROOT" "$WO_ARG" run)"
 cd "$REPO_ROOT"
-
-if [[ ! -f "$WO_FILE" ]]; then
-  echo "Error: Work Order not found: ${WO_FILE}" >&2
-  exit 1
-fi
 
 check_wo_status() {
   local wo_path="$1"
   local status
-  status="$(tr -d '\r' < "$wo_path" | awk '/^- \*\*Status:\*\*/ { sub(/^- \*\*Status:\*\*[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }')"
+  status="$(factory_wo_status "$wo_path")"
   case "$status" in
     Approved|"In Progress")
       return 0
@@ -85,8 +75,17 @@ check_wo_status() {
 
 check_wo_status "$WO_FILE"
 
-WO_SLUG="$(basename "$WO_FILE" .md | tr '[:upper:]' '[:lower:]')"
+if ! factory_guard_git cat-file -e "HEAD:${WO_FILE}" 2>/dev/null \
+  || [[ -n "$(factory_guard_git status --porcelain -- "$WO_FILE")" ]]; then
+  echo "Error: ${WO_FILE} is not committed cleanly in HEAD." >&2
+  echo "Commit it (or run 'plan-wo.sh --approve ${WO_FILE}') before running run-wo.sh." >&2
+  exit 1
+fi
+
+WO_SLUG="$(factory_wo_slug "$WO_FILE")"
+WO_ID="$(factory_wo_id "$WO_FILE")"
 BRANCH_NAME="feat/${WO_SLUG}"
+factory_record_last_wo "$REPO_ROOT" "$WO_FILE"
 WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"
 LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
 TRAILERS_FILE="${LOG_DIR}/trailers.txt"
@@ -288,6 +287,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
 
       PRE_BUILD_SHA="$CURRENT_HEAD"
 
+      factory_term_title "[1/4 BUILD] ${WO_ID}"
       echo "=== [1/4] BUILD ($(date -u +%H:%M:%SZ) | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${BUILD_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
       T0="$(date +%s)"
       PROTECTED_LIST="$(printf '%s, ' "${FACTORY_PROTECTED_PATHS[@]}")"
@@ -378,6 +378,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       QA_PASSED_SHA=""
       write_stage_state "" ""
 
+      factory_term_title "[2/4 SENSOR] ${WO_ID}"
       echo "=== [2/4] SENSOR ($(date -u +%H:%M:%SZ) | Deterministic ${VERIFY_CMD}) ==="
       T0="$(date +%s)"
       if bash -c "$VERIFY_CMD" | tee "${LOG_DIR}/verify.log"; then
@@ -425,6 +426,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     fi
 
     if [[ "$START_STAGE" != "review" ]]; then
+      factory_term_title "[3/4 QA] ${WO_ID}"
       if [[ "$START_STAGE" == "qa" ]]; then
         echo "=== [3/4] INDEPENDENT QA ($(date -u +%H:%M:%SZ) | Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${QA_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
       else
@@ -512,6 +514,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       write_stage_state "review" "review_interrupted"
     fi
 
+    factory_term_title "[4/4 REVIEW] ${WO_ID}"
     if [[ "$START_STAGE" == "review" ]]; then
       echo "=== [4/4] INDEPENDENT REVIEW ($(date -u +%H:%M:%SZ) | Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${REVIEW_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
     else
@@ -610,9 +613,13 @@ EOF
       echo "=== Retrying (${RUN_ITER}/${MAX_ATTEMPTS} failed with retryable defect; starting next attempt) ==="
       continue
     fi
+    factory_term_title "FAILED: ${WO_ID}"
+    factory_term_bell
     echo "=== CIRCUIT BREAKER: exhausted ${MAX_ATTEMPTS} attempt(s) without passing. Inspect ${LOG_DIR}/ ===" >&2
     exit 1
   else
+    factory_term_title "FAILED: ${WO_ID}"
+    factory_term_bell
     echo "=== HALT: Non-retryable failure (exit ${ATTEMPT_RC}); aborting without further retries. ===" >&2
     exit "$ATTEMPT_RC"
   fi
@@ -621,6 +628,18 @@ done
 # Publish verified branch back to the main repository clone so ship-wo.sh can inspect and merge it
 "$_FACTORY_GIT_BIN" -C "$REPO_ROOT" fetch --quiet --force "$WORKTREE_DIR" "refs/heads/${BRANCH_NAME}:refs/heads/${BRANCH_NAME}"
 
+SUMMARY_SHA="$(awk -F': *' '/^Verified-Commit:/ {print $2; exit}' "$TRAILERS_FILE" || true)"
+SUMMARY_ATTEMPTS="$(awk -F': *' '/^Factory-Attempts:/ {print $2; exit}' "$TRAILERS_FILE" || true)"
+SUMMARY_DURATIONS="$(awk -F': *' '/^Stage-Durations:/ {print $2; exit}' "$TRAILERS_FILE" || true)"
+SUMMARY_NUM="$(printf '%s' "$WO_ID" | sed -E 's/^WO-//')"
+
+factory_term_title "DONE: ${WO_ID}"
+factory_term_bell
 echo "=== DONE: ${BRANCH_NAME} passed Build, Verify, QA, and Review ==="
+echo "  Work Order: ${WO_ID} (${WO_FILE})"
+echo "  Commit:     ${SUMMARY_SHA:-unknown} (attempts: ${SUMMARY_ATTEMPTS:-?})"
+if [[ -n "$SUMMARY_DURATIONS" ]]; then
+  echo "  Durations:  ${SUMMARY_DURATIONS}"
+fi
 echo "Next step:"
-echo "  ship-wo.sh ${WO_FILE}"
+echo "  factory ship ${SUMMARY_NUM}  (or: ship-wo.sh ${WO_FILE})"
