@@ -7,11 +7,33 @@ source "${SCRIPT_DIR}/../lib/common.sh"
 
 MAX_ATTEMPTS="${FACTORY_MAX_ATTEMPTS:-3}"
 FRESH=false
+DRY_RUN=false
+AUTO_SHIP=false
+COMPACT_MODE=false
+if [[ "${FACTORY_COMPACT:-0}" == "1" ]]; then
+  COMPACT_MODE=true
+fi
 WO_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --fresh)
       FRESH=true
+      shift
+      ;;
+    -q|--quiet|--compact)
+      COMPACT_MODE=true
+      shift
+      ;;
+    --verbose)
+      COMPACT_MODE=false
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=true
+      shift
+      ;;
+    --ship)
+      AUTO_SHIP=true
       shift
       ;;
     --max-attempts)
@@ -27,11 +49,15 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: run-wo.sh [--fresh] [--max-attempts N] [work-order]"
+      echo "Usage: run-wo.sh [--fresh] [--compact|-q|--verbose] [--dry-run] [--ship] [--max-attempts N] [work-order]"
       echo "  [work-order]      Path, ID (1, WO-001), slug, feat/<slug>, or -/@last (omitted: auto-select/pick)"
       echo "  --fresh           Clear existing worktree and logs for this Work Order before running"
+      echo "  -q, --compact     Write full stage output to logs; print headers, heartbeat, verdicts & failure tails"
+      echo "  --verbose         Stream full agent stdout to terminal (default unless FACTORY_COMPACT=1)"
+      echo "  --dry-run         Zero-token pre-flight check (status, models, resume stage) with no side effects"
+      echo "  --ship            Hand off directly to ship-wo.sh (human review gate) after all stages pass"
       echo "  --max-attempts N  Maximum retryable attempts (default: ${FACTORY_MAX_ATTEMPTS:-3})"
-      echo "Example: run-wo.sh 1"
+      echo "Example: run-wo.sh --compact 1"
       exit 0
       ;;
     -*)
@@ -84,8 +110,8 @@ fi
 
 WO_SLUG="$(factory_wo_slug "$WO_FILE")"
 WO_ID="$(factory_wo_id "$WO_FILE")"
+WO_SHORT_NUM="$(printf '%s' "$WO_ID" | sed -E 's/^WO-0*([0-9]+)$/\1/')"
 BRANCH_NAME="feat/${WO_SLUG}"
-factory_record_last_wo "$REPO_ROOT" "$WO_FILE"
 WORKTREE_DIR="${REPO_ROOT}/.worktrees/${WO_SLUG}"
 LOG_DIR="${REPO_ROOT}/.worktrees/.logs/${WO_SLUG}"
 TRAILERS_FILE="${LOG_DIR}/trailers.txt"
@@ -144,6 +170,69 @@ load_stage_state() {
 }
 
 factory_validate_models "$BUILD_MODEL" "$QA_MODEL" "$REVIEW_MODEL"
+
+if [[ "$DRY_RUN" == true ]]; then
+  _dry_status="$(factory_wo_status "$WO_FILE")"
+  _dry_base="$(factory_guard_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "$DEFAULT_BRANCH")"
+  if [[ "$_dry_base" == "HEAD" || "$_dry_base" == "$BRANCH_NAME" ]]; then
+    _dry_base="$DEFAULT_BRANCH"
+  fi
+  _dry_stage="[1/4] BUILD"
+  if [[ "$FRESH" == true ]]; then
+    _dry_stage="[1/4] BUILD (fresh — would clear existing worktree and logs)"
+  elif [[ -f "$STAGE_STATE_FILE" && ! -L "$STAGE_STATE_FILE" && -d "$WORKTREE_DIR" ]]; then
+    load_stage_state
+    _dry_head="$(factory_guard_git -C "$WORKTREE_DIR" rev-parse HEAD 2>/dev/null || true)"
+    if [[ "$STATE_VERSION" == "1" && "$STATE_RESUME_STAGE" == "review" \
+      && -n "$STATE_QA_PASSED_SHA" && "$_dry_head" == "$STATE_QA_PASSED_SHA" \
+      && -z "$(factory_guard_git -C "$WORKTREE_DIR" status --porcelain -uall 2>/dev/null)" \
+      && -f "${LOG_DIR}/verify.log" && -f "${LOG_DIR}/qa.log" \
+      && "$(factory_extract_verdict "${LOG_DIR}/qa.log")" == "PASS" ]]; then
+      _dry_stage="[4/4] REVIEW (resumed from checkpoint)"
+    elif [[ "$STATE_VERSION" == "1" && "$STATE_RESUME_STAGE" == "qa" \
+      && -n "$STATE_BUILD_SHA" && "$STATE_VERIFY_PASSED_SHA" == "$STATE_BUILD_SHA" \
+      && -f "${LOG_DIR}/verify.log" ]] \
+      && factory_guard_git -C "$WORKTREE_DIR" merge-base --is-ancestor "$STATE_BUILD_SHA" HEAD 2>/dev/null \
+      && [[ -z "$(factory_guard_git -C "$WORKTREE_DIR" diff --name-only "${STATE_BUILD_SHA}..HEAD" -- ':!tests/acceptance' 2>/dev/null)" ]] \
+      && [[ -z "$(factory_guard_git -C "$WORKTREE_DIR" status --porcelain -uall -- ':!tests/acceptance' 2>/dev/null)" ]]; then
+      _dry_stage="[3/4] QA (resumed from checkpoint)"
+    fi
+  fi
+  _dry_iso="disabled (same-UID fallback)"
+  if factory_uid_isolation_enabled; then
+    _dry_iso="active (per-stage UIDs)"
+  fi
+  echo "$(factory_style bold_cyan "=== Dry Run: ${WO_ID} ($(factory_link "$WO_FILE")) ===")"
+  echo "  Status:       ${_dry_status}"
+  echo "  Branch:       ${BRANCH_NAME} (base: ${_dry_base})"
+  echo "  Start stage:  ${_dry_stage}"
+  echo "  Models:       build=${BUILD_MODEL}, qa=${QA_MODEL}, review=${REVIEW_MODEL}"
+  echo "  Max attempts: ${MAX_ATTEMPTS}"
+  echo "  Isolation:    ${_dry_iso}"
+  echo "  Compact:      ${COMPACT_MODE}"
+  echo "  Auto-ship:    ${AUTO_SHIP}"
+  echo "  (No worktree, checkpoint, or agent stage was modified or invoked.)"
+  exit 0
+fi
+
+if [[ "$COMPACT_MODE" == true ]]; then
+  export FACTORY_COMPACT=1
+else
+  export FACTORY_COMPACT=0
+fi
+
+show_compact_failure_tail() {
+  local log_path="$1"
+  local stage_label="$2"
+  [[ "$COMPACT_MODE" == true ]] || return 0
+  if [[ -f "$log_path" && -s "$log_path" ]]; then
+    echo "--- Last 20 lines of ${stage_label}.log ---" >&2
+    tail -n 20 "$log_path" >&2
+    echo "Inspect full log: factory logs ${WO_SHORT_NUM} ${stage_label}" >&2
+  fi
+}
+
+factory_record_last_wo "$REPO_ROOT" "$WO_FILE"
 
 if [[ "$FRESH" == true ]]; then
   echo "=== [Fresh] Clearing existing worktree and logs for ${WO_SLUG} ==="
@@ -288,7 +377,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       PRE_BUILD_SHA="$CURRENT_HEAD"
 
       factory_term_title "[1/4 BUILD] ${WO_ID}"
-      echo "=== [1/4] BUILD ($(date -u +%H:%M:%SZ) | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${BUILD_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
+      echo "$(factory_style bold_cyan "=== [1/4] BUILD ($(date -u +%H:%M:%SZ) | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${BUILD_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ===")"
       T0="$(date +%s)"
       PROTECTED_LIST="$(printf '%s, ' "${FACTORY_PROTECTED_PATHS[@]}")"
       PROTECTED_LIST="${PROTECTED_LIST%, }"
@@ -348,8 +437,13 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
         fi
       fi
       GIT_CFG_BEFORE="$(factory_snapshot_git_config .)"
-      factory_run_role build "$BUILD_MODEL" "$BUILD_PROMPT" "${LOG_DIR}/build.log"
+      BUILD_RC=0
+      factory_run_role build "$BUILD_MODEL" "$BUILD_PROMPT" "${LOG_DIR}/build.log" || BUILD_RC=$?
       BUILD_ELAPSED="$(( $(date +%s) - T0 ))s"
+      if (( BUILD_RC != 0 )); then
+        show_compact_failure_tail "${LOG_DIR}/build.log" build
+        exit "$BUILD_RC"
+      fi
 
       factory_assert_stage_integrity . "$PRE_BUILD_SHA" "$GIT_CFG_BEFORE" "/factory-build"
       factory_assert_scope "$PRE_BUILD_SHA" "/factory-build" deny "${FACTORY_PROTECTED_PATHS[@]}"
@@ -369,8 +463,13 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
           echo "$BUILD_STATUS_SHORT"
           echo "Fix: stage/commit all intended changes (use 'git rm' / 'git mv' or 'git add -A -- <allowed-paths>' for deletions/refactors) or remove stray files so 'git status --short' is completely empty."
         } | tee -a "${LOG_DIR}/build.log" >&2
+        show_compact_failure_tail "${LOG_DIR}/build.log" build
         : > "$RETRY_SENTINEL"
         exit 1
+      fi
+
+      if [[ "$COMPACT_MODE" == true ]]; then
+        echo "  -> $(factory_style green "Build committed") (${BUILD_ELAPSED})"
       fi
 
       BUILD_SHA="$(factory_guard_git rev-parse HEAD)"
@@ -379,16 +478,26 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       write_stage_state "" ""
 
       factory_term_title "[2/4 SENSOR] ${WO_ID}"
-      echo "=== [2/4] SENSOR ($(date -u +%H:%M:%SZ) | Deterministic ${VERIFY_CMD}) ==="
+      echo "$(factory_style bold_cyan "=== [2/4] SENSOR ($(date -u +%H:%M:%SZ) | Deterministic ${VERIFY_CMD}) ===")"
       T0="$(date +%s)"
-      if bash -c "$VERIFY_CMD" | tee "${LOG_DIR}/verify.log"; then
+      VERIFY_RC=0
+      if [[ "$COMPACT_MODE" == true ]]; then
+        bash -c "$VERIFY_CMD" > "${LOG_DIR}/verify.log" 2>&1 || VERIFY_RC=$?
+      else
+        bash -c "$VERIFY_CMD" | tee "${LOG_DIR}/verify.log" || VERIFY_RC=$?
+      fi
+      if (( VERIFY_RC == 0 )); then
         VERIFY_ELAPSED="$(( $(date +%s) - T0 ))s"
         VERIFY_STATUS="PASS (${VERIFY_ELAPSED})"
         VERIFY_PASSED_SHA="$BUILD_SHA"
+        if [[ "$COMPACT_MODE" == true ]]; then
+          echo "  -> $(factory_style green "Sensor PASS") (${VERIFY_ELAPSED})"
+        fi
         write_stage_state "qa" "qa_interrupted"
       else
         rm -f "$STAGE_STATE_FILE"
         echo "SENSOR FAILED. Inspect ${LOG_DIR}/verify.log." >&2
+        show_compact_failure_tail "${LOG_DIR}/verify.log" verify
         : > "$RETRY_SENTINEL"
         exit 1
       fi
@@ -428,9 +537,9 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     if [[ "$START_STAGE" != "review" ]]; then
       factory_term_title "[3/4 QA] ${WO_ID}"
       if [[ "$START_STAGE" == "qa" ]]; then
-        echo "=== [3/4] INDEPENDENT QA ($(date -u +%H:%M:%SZ) | Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${QA_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
+        echo "$(factory_style bold_cyan "=== [3/4] INDEPENDENT QA ($(date -u +%H:%M:%SZ) | Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${QA_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ===")"
       else
-        echo "=== [3/4] INDEPENDENT QA ($(date -u +%H:%M:%SZ) | Model: ${QA_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
+        echo "$(factory_style bold_cyan "=== [3/4] INDEPENDENT QA ($(date -u +%H:%M:%SZ) | Model: ${QA_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ===")"
       fi
       T0="$(date +%s)"
       QA_PROMPT="Follow ${FACTORY_HOME}/skills/factory-qa/SKILL.md for ${WO_FILE}. Your final line must be exactly 'VERDICT: PASS' or 'VERDICT: FAIL'."
@@ -486,6 +595,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
       if (( QA_RC != 0 )); then
         write_stage_state "qa" "qa_interrupted"
         echo "QA stage interrupted (exit ${QA_RC}). In-scope drafts in tests/acceptance/ were preserved; re-run 'run-wo.sh ${WO_FILE}' to resume at [3/4] QA (or pass --fresh to restart from [1/4] BUILD)." >&2
+        show_compact_failure_tail "${LOG_DIR}/qa.log" qa
         exit "$QA_RC"
       fi
 
@@ -495,10 +605,15 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
         factory_guard_git clean -fd --quiet -- tests/acceptance 2>/dev/null || true
         rm -f "$STAGE_STATE_FILE"
         echo "QA did not pass (got: '${QA_VERDICT:-NONE}'). Inspect ${LOG_DIR}/qa.log." >&2
+        show_compact_failure_tail "${LOG_DIR}/qa.log" qa
         if [[ "$QA_VERDICT" == "FAIL" ]]; then
           : > "$RETRY_SENTINEL"
         fi
         exit 1
+      fi
+
+      if [[ "$COMPACT_MODE" == true ]]; then
+        echo "  -> $(factory_style green "QA VERDICT: PASS") (${QA_ELAPSED})"
       fi
 
       QA_UNCOMMITTED="$(factory_guard_git status --porcelain)"
@@ -516,9 +631,9 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
 
     factory_term_title "[4/4 REVIEW] ${WO_ID}"
     if [[ "$START_STAGE" == "review" ]]; then
-      echo "=== [4/4] INDEPENDENT REVIEW ($(date -u +%H:%M:%SZ) | Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${REVIEW_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
+      echo "$(factory_style bold_cyan "=== [4/4] INDEPENDENT REVIEW ($(date -u +%H:%M:%SZ) | Resumed | Attempt: ${ATTEMPTS} | Run ${RUN_ITER}/${MAX_ATTEMPTS} | Model: ${REVIEW_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ===")"
     else
-      echo "=== [4/4] INDEPENDENT REVIEW ($(date -u +%H:%M:%SZ) | Model: ${REVIEW_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ==="
+      echo "$(factory_style bold_cyan "=== [4/4] INDEPENDENT REVIEW ($(date -u +%H:%M:%SZ) | Model: ${REVIEW_MODEL} | Timeout: ${FACTORY_STAGE_TIMEOUT:-none}) ===")"
     fi
     PRE_REVIEW_SHA="$(factory_guard_git rev-parse HEAD)"
     T0="$(date +%s)"
@@ -565,6 +680,7 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     if (( REVIEW_RC != 0 )); then
       write_stage_state "review" "review_interrupted"
       echo "Review stage interrupted (exit ${REVIEW_RC}). Re-run 'run-wo.sh ${WO_FILE}' to resume at [4/4] REVIEW (or pass --fresh to restart from [1/4] BUILD)." >&2
+      show_compact_failure_tail "${LOG_DIR}/review.log" review
       exit "$REVIEW_RC"
     fi
 
@@ -572,10 +688,15 @@ for (( RUN_ITER = 1; RUN_ITER <= MAX_ATTEMPTS; RUN_ITER++ )); do
     if [[ "$REVIEW_VERDICT" != "APPROVE" ]]; then
       rm -f "$STAGE_STATE_FILE"
       echo "Review did not approve (got: '${REVIEW_VERDICT:-NONE}'). Inspect ${LOG_DIR}/review.log." >&2
+      show_compact_failure_tail "${LOG_DIR}/review.log" review
       if [[ "$REVIEW_VERDICT" == "REQUEST CHANGES" ]]; then
         : > "$RETRY_SENTINEL"
       fi
       exit 1
+    fi
+
+    if [[ "$COMPACT_MODE" == true ]]; then
+      echo "  -> $(factory_style green "Review VERDICT: APPROVE") (${REVIEW_ELAPSED})"
     fi
 
     TOTAL_ELAPSED="$(( $(date +%s) - PIPELINE_START ))s"
@@ -610,17 +731,17 @@ EOF
   elif [[ -f "$RETRY_SENTINEL" ]]; then
     rm -f "$RETRY_SENTINEL"
     if (( RUN_ITER < MAX_ATTEMPTS )); then
-      echo "=== Retrying (${RUN_ITER}/${MAX_ATTEMPTS} failed with retryable defect; starting next attempt) ==="
+      echo "$(factory_style yellow "=== Retrying (${RUN_ITER}/${MAX_ATTEMPTS} failed with retryable defect; starting next attempt) ===")"
       continue
     fi
     factory_term_title "FAILED: ${WO_ID}"
     factory_term_bell
-    echo "=== CIRCUIT BREAKER: exhausted ${MAX_ATTEMPTS} attempt(s) without passing. Inspect ${LOG_DIR}/ ===" >&2
+    echo "$(factory_style bold_red "=== CIRCUIT BREAKER: exhausted ${MAX_ATTEMPTS} attempt(s) without passing. Inspect ${LOG_DIR}/ ===")" >&2
     exit 1
   else
     factory_term_title "FAILED: ${WO_ID}"
     factory_term_bell
-    echo "=== HALT: Non-retryable failure (exit ${ATTEMPT_RC}); aborting without further retries. ===" >&2
+    echo "$(factory_style bold_red "=== HALT: Non-retryable failure (exit ${ATTEMPT_RC}); aborting without further retries. ===")" >&2
     exit "$ATTEMPT_RC"
   fi
 done
@@ -635,11 +756,16 @@ SUMMARY_NUM="$(printf '%s' "$WO_ID" | sed -E 's/^WO-//')"
 
 factory_term_title "DONE: ${WO_ID}"
 factory_term_bell
-echo "=== DONE: ${BRANCH_NAME} passed Build, Verify, QA, and Review ==="
-echo "  Work Order: ${WO_ID} (${WO_FILE})"
+echo "$(factory_style bold_green "=== DONE: ${BRANCH_NAME} passed Build, Verify, QA, and Review ===")"
+echo "  Work Order: ${WO_ID} ($(factory_link "$WO_FILE"))"
 echo "  Commit:     ${SUMMARY_SHA:-unknown} (attempts: ${SUMMARY_ATTEMPTS:-?})"
 if [[ -n "$SUMMARY_DURATIONS" ]]; then
   echo "  Durations:  ${SUMMARY_DURATIONS}"
+fi
+if [[ "$AUTO_SHIP" == true ]]; then
+  echo ""
+  echo "=== Handing off to ship-wo.sh (human review gate) ==="
+  exec "${SCRIPT_DIR}/ship-wo.sh" "$WO_FILE"
 fi
 echo "Next step:"
 echo "  factory ship ${SUMMARY_NUM}  (or: ship-wo.sh ${WO_FILE})"

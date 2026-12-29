@@ -8,20 +8,22 @@ source "${SCRIPT_DIR}/../lib/common.sh"
 usage() {
   cat <<'EOF'
 Usage:
-  plan-wo.sh [--run] [-y|--yes] <short-slug>
-  plan-wo.sh --resume [--run] [-y|--yes] [work-order]
+  plan-wo.sh [--run] [-y|--yes] [--no-auto-prompt] <short-slug> [goal...]
+  plan-wo.sh --resume [--run] [-y|--yes] [--no-auto-prompt] [work-order] [goal...]
   plan-wo.sh --approve [--run] [-y|--yes] [work-order]
   plan-wo.sh -h | --help
 
 Options:
-  --resume [wo]   Resume interactive planning on an existing Draft Work Order
-  --approve [wo]  Approve and commit an existing Draft Work Order without launching agy
-  --run           Run run-wo.sh immediately after approving and committing
-  -y, --yes       Auto-confirm approving and committing the Work Order
-  -h, --help      Show this help message and exit
+  --resume [wo]     Resume interactive planning on an existing Draft Work Order
+  --approve [wo]    Approve and commit an existing Draft Work Order without launching agy
+  --run             Run run-wo.sh immediately after approving and committing
+  --no-auto-prompt  Do not pass --prompt-interactive to agy (copy prompt via OSC-52 instead)
+  -y, --yes         Auto-confirm approving and committing the Work Order
+  -h, --help        Show this help message and exit
 
 Examples:
   plan-wo.sh csv-export
+  plan-wo.sh csv-export "Add --csv flag to export command"
   plan-wo.sh --resume 1
   plan-wo.sh --approve csv
   plan-wo.sh --run csv-export
@@ -33,6 +35,7 @@ APPROVE_MODE=false
 RUN_AFTER=false
 ASSUME_YES=false
 TARGET_ARG=""
+GOAL_PARTS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -46,6 +49,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --run)
       RUN_AFTER=true
+      shift
+      ;;
+    --no-auto-prompt)
+      FACTORY_INTERACTIVE_PROMPT=0
       shift
       ;;
     -y|--yes)
@@ -62,12 +69,11 @@ while [[ $# -gt 0 ]]; do
       exit 1
       ;;
     *)
-      if [[ -n "$TARGET_ARG" ]]; then
-        echo "Error: Unexpected argument: $1" >&2
-        usage >&2
-        exit 1
+      if [[ -z "$TARGET_ARG" ]]; then
+        TARGET_ARG="$1"
+      else
+        GOAL_PARTS+=("$1")
       fi
-      TARGET_ARG="$1"
       shift
       ;;
   esac
@@ -76,6 +82,16 @@ done
 if [[ "$RESUME_MODE" == true && "$APPROVE_MODE" == true ]]; then
   echo "Error: --resume and --approve cannot be combined." >&2
   exit 1
+fi
+
+if [[ "$APPROVE_MODE" == true && ${#GOAL_PARTS[@]} -gt 0 ]]; then
+  echo "Error: Inline goal text cannot be used with --approve." >&2
+  exit 1
+fi
+
+GOAL_TEXT=""
+if (( ${#GOAL_PARTS[@]} > 0 )); then
+  GOAL_TEXT="${GOAL_PARTS[*]}"
 fi
 
 REPO_ROOT="$(factory_guard_git rev-parse --show-toplevel)"
@@ -100,6 +116,33 @@ snapshot_adrs() {
   done < <(factory_guard_git status --porcelain -z -uall -- docs/adrs)
 }
 
+launch_planner_with_prompt() {
+  local wo_file="$1"
+  local init_prompt="/factory-plan ${wo_file} (consult ${WIKI_DIR}/index.md first)"
+  if [[ -n "$GOAL_TEXT" ]]; then
+    init_prompt="${init_prompt}. Goal: ${GOAL_TEXT}"
+  fi
+  if [[ "${FACTORY_INTERACTIVE_PROMPT:-1}" != "0" ]]; then
+    echo "Launching interactive planner (${PLAN_MODEL}) with initial prompt:"
+    echo "  ${init_prompt}"
+    echo "Exit agy when the Work Order is ready."
+    echo ""
+    factory_launch_interactive "$PLAN_MODEL" "$init_prompt"
+  else
+    factory_copy_clipboard "$init_prompt"
+    echo "Launching interactive planner (${PLAN_MODEL})."
+    if [[ -t 2 && "${TERM:-dumb}" != "dumb" && "${FACTORY_NO_CLIPBOARD:-0}" != "1" ]]; then
+      echo "Inside agy, run (copied to clipboard):"
+    else
+      echo "Inside agy, run:"
+    fi
+    echo "  ${init_prompt}"
+    echo "Exit agy when the Work Order is ready."
+    echo ""
+    factory_launch_interactive "$PLAN_MODEL"
+  fi
+}
+
 declare -A ADR_BEFORE_HASH=()
 PLAN_ADRS=()
 
@@ -119,17 +162,12 @@ if [[ "$RESUME_MODE" == true || "$APPROVE_MODE" == true ]]; then
   if [[ "$RESUME_MODE" == true ]]; then
     factory_validate_models "$PLAN_MODEL"
     echo "=== Resuming ${WO_FILE} ==="
-    echo "Launching interactive planner (${PLAN_MODEL})."
-    echo "Inside agy, run:"
-    echo "  /factory-plan ${WO_FILE} (consult ${WIKI_DIR}/index.md first)"
-    echo "Exit agy when the Work Order is ready."
-    echo ""
 
     while IFS=$'\t' read -r _adr_hash _adr_path; do
       [[ -n "$_adr_path" ]] && ADR_BEFORE_HASH["$_adr_path"]="$_adr_hash"
     done < <(snapshot_adrs)
 
-    factory_launch_interactive "$PLAN_MODEL"
+    launch_planner_with_prompt "$WO_FILE"
 
     while IFS=$'\t' read -r _adr_hash _adr_path; do
       if [[ -n "$_adr_path" && "${ADR_BEFORE_HASH["$_adr_path"]:-}" != "$_adr_hash" ]]; then
@@ -178,17 +216,12 @@ else
   factory_record_last_wo "$REPO_ROOT" "$WO_FILE"
 
   echo "=== Created ${WO_FILE} ==="
-  echo "Launching interactive planner (${PLAN_MODEL})."
-  echo "Inside agy, run:"
-  echo "  /factory-plan ${WO_FILE} (consult ${WIKI_DIR}/index.md first)"
-  echo "Exit agy when the Work Order is ready."
-  echo ""
 
   while IFS=$'\t' read -r _adr_hash _adr_path; do
     [[ -n "$_adr_path" ]] && ADR_BEFORE_HASH["$_adr_path"]="$_adr_hash"
   done < <(snapshot_adrs)
 
-  factory_launch_interactive "$PLAN_MODEL"
+  launch_planner_with_prompt "$WO_FILE"
 
   while IFS=$'\t' read -r _adr_hash _adr_path; do
     if [[ -n "$_adr_path" && "${ADR_BEFORE_HASH["$_adr_path"]:-}" != "$_adr_hash" ]]; then

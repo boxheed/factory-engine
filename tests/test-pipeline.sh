@@ -24,8 +24,8 @@ MODELS
   exit 0
 fi
 
-# Interactive planner invocation (no -p)
-if [[ "${1:-}" == "--model" && $# -eq 2 ]]; then
+# Interactive planner invocation (no -p; accepts optional --prompt-interactive)
+if [[ "${1:-}" == "--model" && ( $# -eq 2 || ( $# -eq 4 && "${3:-}" == "--prompt-interactive" ) ) ]]; then
   # Simulate planner updating the newest Draft WO
   wo="$(find docs/work-orders -maxdepth 1 -name 'WO-[0-9][0-9][0-9]-*.md' | sort | tail -n 1)"
   if [[ -n "$wo" ]]; then

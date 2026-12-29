@@ -288,17 +288,17 @@ cmd_status() {
     fi
   fi
 
-  echo "=== Factory Status ==="
+  echo "$(factory_style bold "=== Factory Status ===")"
   echo "Branch: ${current_branch} (${sync_note}, ${dirty_count} dirty)"
 
   local -a all_wos=()
-  local wo status label id done_count=0 active_count=0
+  local wo status label id done_count=0 active_count=0 label_style
   while IFS= read -r wo; do
     [[ -n "$wo" ]] && all_wos+=("$wo")
   done < <(_factory_list_wo_files "$REPO_ROOT")
 
   echo ""
-  echo "Work Orders:"
+  echo "$(factory_style bold "Work Orders:")"
   if (( ${#all_wos[@]} == 0 )); then
     echo "  (none)"
   else
@@ -310,7 +310,17 @@ cmd_status() {
       fi
       id="$(factory_wo_id "$wo")"
       label="$(wo_status_display "$wo")"
-      printf '  %-8s %-26s %s\n' "$id" "[${label}]" "$wo"
+      case "$label" in
+        "Verified"*) label_style="green" ;;
+        "Paused"*|"Running"*|*"attempt"*) label_style="yellow" ;;
+        "Approved"*|"In Progress"*) label_style="cyan" ;;
+        "Draft"|"Done") label_style="dim" ;;
+        *) label_style="" ;;
+      esac
+      printf '  %-8s %s %s\n' \
+        "$id" \
+        "$(factory_style "$label_style" "$(printf '%-26s' "[${label}]")")" \
+        "$(factory_link "$wo")"
       active_count=$((active_count + 1))
     done
     if (( done_count > 0 )); then
@@ -526,7 +536,7 @@ cmd_logs() {
     exit 1
   fi
 
-  echo "=== ${target_file#"${REPO_ROOT}/"} ===" >&2
+  echo "=== $(factory_link "${target_file#"${REPO_ROOT}/"}") ===" >&2
   if [[ "$follow" == true ]]; then
     exec tail -n 100 -f "$target_file"
   fi

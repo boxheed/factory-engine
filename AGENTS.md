@@ -6,6 +6,7 @@
 
 - `lib/common.sh` — Single source of truth for config defaults, `FACTORY_PROTECTED_PATHS`, `factory_guard_git`, per-stage UID permissions, and HMAC helpers.
 - `bin/` — Unified front-door CLI (`factory` — `status`, `next`, `logs`, `diff`, and wrappers) and orchestration CLIs (`init-project.sh`, `upgrade-project.sh`, `pull-outbox.sh`, `export-outbox.sh`, `setup-container.sh`, `setup-workspace.sh`, `sync-from-host.sh`, `plan-wo.sh`, `run-wo.sh`, `clean-wo.sh`, `ship-wo.sh`, `seed-wiki.sh`, `lint-wiki.sh`, `check-updates.sh`).
+- `completions/` — State-aware Pure Bash tab completion (`completions/factory.bash`).
 - `githooks/pre-commit` — System-wide `core.hooksPath` hook enforcing `FACTORY_ROLE` path bounds.
 - `skills/*/SKILL.md` — First-party Ring-0 skills (`factory-plan`, `factory-build`, `factory-qa`, `factory-review`, `factory-onboard`).
 - `.devcontainer/` — Multi-stage `Dockerfile` (`runtime` & `engine-dev`), root-owned `run-stage` launcher, and `skills.json` registry.
@@ -43,7 +44,7 @@
 - **Container capabilities & `skills.json` (`.devcontainer/`, `templates/devcontainer.json`):** Changing `runArgs` capabilities or `.devcontainer/skills.json` structure requires updating `CapBnd` (`00000000200000c1`) and `jq '.entries | length == 2'` assertions in `tests/runtime-smoke-inner.sh`, plus `runArgs` in `tests/test-container.sh`.
 - **Work Order parser contract (`bin/plan-wo.sh`, `bin/run-wo.sh`, `bin/ship-wo.sh`):** Scripts match exact markers (`WO-000`, `feat/wo-000-short-name`, `- **Status:**`, `## Acceptance Criteria`, `- [ ]`, and `## Verification` bullet prefixes). Keep `skills/factory-plan/SKILL.md`, `templates/work-order-TEMPLATE.md`, and `tests/fixtures/sample-project/docs/work-orders/TEMPLATE.md` aligned.
 - **Shared `FACTORY_ROLE=review`:** Read-only `bin/lint-wiki.sh` also runs under `FACTORY_ROLE=review` (with `$WIKI_MODEL`). Test stubs for `review` must distinguish `factory-review` runs from `lint-wiki.sh` (e.g., by checking `$PROMPT_ARG`).
-- **Static lint scope (`tests/lint.sh`):** Scans `bin/*.sh`, `bin/factory`, `lib/*.sh`, `githooks/*`, `tests/*.sh`, `.devcontainer/install_packages`, `.devcontainer/run-stage` (for LF/syntax/`shellcheck`), `skills/*/SKILL.md` (frontmatter), doc/skill/template files (`AGENTS.md`, `README.md`, `docs/*.md`, `skills/*/SKILL.md`, `templates/*`, fixture docs for LF and trailing newlines), and Work Order templates (required parser markers). Add any new extensionless script to `SHELL_FILES`.
+- **Static lint scope (`tests/lint.sh`):** Scans `bin/*.sh`, `bin/factory`, `completions/*.bash`, `lib/*.sh`, `githooks/*`, `tests/*.sh`, `.devcontainer/install_packages`, `.devcontainer/run-stage` (for LF/syntax/`shellcheck`), `skills/*/SKILL.md` (frontmatter), doc/skill/template files (`AGENTS.md`, `README.md`, `docs/*.md`, `skills/*/SKILL.md`, `templates/*`, fixture docs for LF and trailing newlines), and Work Order templates (required parser markers). Add any new extensionless script to `SHELL_FILES`.
 
 ## Commits
 

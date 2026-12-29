@@ -23,7 +23,7 @@ MODELS
   exit 0
 fi
 
-if [[ "${1:-}" == "--model" && $# -eq 2 ]]; then
+if [[ "${1:-}" == "--model" && ( $# -eq 2 || ( $# -eq 4 && "${3:-}" == "--prompt-interactive" ) ) ]]; then
   wo="$(find docs/work-orders -maxdepth 1 -name 'WO-[0-9][0-9][0-9]-*.md' | sort | tail -n 1)"
   if [[ -n "$wo" ]]; then
     printf '\n## Planned Notes\n- Added by stub planner\n' >> "$wo"

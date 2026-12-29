@@ -63,8 +63,11 @@ for cdir in /var/cache/factory/build /var/cache/factory/qa; do
   fi
 done
 
-# System-wide Git hooks & PATH wiring
+# System-wide Git hooks, tab completion & PATH wiring
 test "$(git config --system --get core.hooksPath)" = "/opt/factory/githooks"
+test -f /opt/factory/completions/factory.bash
+bash -n /opt/factory/completions/factory.bash
+bash -c 'source /opt/factory/completions/factory.bash && declare -F _factory_completions >/dev/null'
 command -v factory >/dev/null
 factory --help >/dev/null
 command -v setup-workspace.sh >/dev/null
@@ -137,7 +140,7 @@ MODELS
   exit 0
 fi
 
-if [[ "${1:-}" == "--model" && $# -eq 2 ]]; then
+if [[ "${1:-}" == "--model" && ( $# -eq 2 || ( $# -eq 4 && "${3:-}" == "--prompt-interactive" ) ) ]]; then
   wo="$(find docs/work-orders -maxdepth 1 -name 'WO-[0-9][0-9][0-9]-*.md' | sort | tail -n 1)"
   if [[ -n "$wo" ]]; then
     printf '\n## Planned Notes\n- Added by smoke planner\n' >> "$wo"

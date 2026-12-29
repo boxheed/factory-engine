@@ -113,6 +113,7 @@ ENV PATH="/opt/factory/bin:${PATH}:/home/${USERNAME}/.local/bin"
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash \
   && echo 'case ":${PATH}:" in *:/opt/factory/bin:*) ;; *) export PATH="/opt/factory/bin:${PATH}" ;; esac' >> ~/.bashrc \
   && echo 'case ":${PATH}:" in *:"$HOME/.local/bin":*) ;; *) export PATH="${PATH}:$HOME/.local/bin" ;; esac' >> ~/.bashrc \
+  && echo '[ -f /opt/factory/completions/factory.bash ] && source /opt/factory/completions/factory.bash' >> ~/.bashrc \
   && echo 'case ":${PATH}:" in *:/opt/factory/bin:*) ;; *) export PATH="/opt/factory/bin:${PATH}" ;; esac' >> ~/.profile \
   && echo 'case ":${PATH}:" in *:"$HOME/.local/bin":*) ;; *) export PATH="${PATH}:$HOME/.local/bin" ;; esac' >> ~/.profile
 

@@ -18,6 +18,8 @@ FACTORY_OUTBOX_DIR="${FACTORY_OUTBOX_DIR:-/outbox}"
 # to disable or override for a custom AGY_BIN).
 AGY_BIN="${AGY_BIN:-agy}"
 AGY_FLAGS="${AGY_FLAGS---dangerously-skip-permissions}"
+FACTORY_INTERACTIVE_PROMPT="${FACTORY_INTERACTIVE_PROMPT:-1}"
+FACTORY_COMPACT="${FACTORY_COMPACT:-0}"
 
 # Per-stage UID isolation (Option A1): auto | 1 | 0
 FACTORY_ISOLATE_UID="${FACTORY_ISOLATE_UID:-auto}"
@@ -214,7 +216,12 @@ factory_validate_models() {
 
 factory_launch_interactive() {
   local model="$1"
-  "$AGY_BIN" --model "$model"
+  local initial_prompt="${2:-}"
+  if [[ -n "$initial_prompt" && "${FACTORY_INTERACTIVE_PROMPT:-1}" != "0" ]]; then
+    "$AGY_BIN" --model "$model" --prompt-interactive "$initial_prompt"
+  else
+    "$AGY_BIN" --model "$model"
+  fi
 }
 
 factory_run_agent() {
@@ -835,13 +842,23 @@ factory_run_role() {
       hb_pid=$!
     fi
     if [[ -n "$log_file" ]]; then
-      FACTORY_ROLE="$role" \
-      GIT_AUTHOR_NAME="${author_label} (${model})" \
-      GIT_AUTHOR_EMAIL="factory-${role}@local" \
-      GIT_COMMITTER_NAME="${author_label} (${model})" \
-      GIT_COMMITTER_EMAIL="factory-${role}@local" \
-        factory_run_agent "$model" "$prompt" \
-        | tee "$log_file" || rc=$?
+      if [[ "${FACTORY_COMPACT:-0}" == "1" ]]; then
+        FACTORY_ROLE="$role" \
+        GIT_AUTHOR_NAME="${author_label} (${model})" \
+        GIT_AUTHOR_EMAIL="factory-${role}@local" \
+        GIT_COMMITTER_NAME="${author_label} (${model})" \
+        GIT_COMMITTER_EMAIL="factory-${role}@local" \
+          factory_run_agent "$model" "$prompt" \
+          > "$log_file" || rc=$?
+      else
+        FACTORY_ROLE="$role" \
+        GIT_AUTHOR_NAME="${author_label} (${model})" \
+        GIT_AUTHOR_EMAIL="factory-${role}@local" \
+        GIT_COMMITTER_NAME="${author_label} (${model})" \
+        GIT_COMMITTER_EMAIL="factory-${role}@local" \
+          factory_run_agent "$model" "$prompt" \
+          | tee "$log_file" || rc=$?
+      fi
     else
       FACTORY_ROLE="$role" \
       GIT_AUTHOR_NAME="${author_label} (${model})" \
@@ -901,7 +918,11 @@ factory_run_role() {
   fi
 
   if [[ -n "$log_file" ]]; then
-    "${stage_cmd[@]}" | tee "$log_file" || rc=$?
+    if [[ "${FACTORY_COMPACT:-0}" == "1" ]]; then
+      "${stage_cmd[@]}" > "$log_file" || rc=$?
+    else
+      "${stage_cmd[@]}" | tee "$log_file" || rc=$?
+    fi
   else
     "${stage_cmd[@]}" || rc=$?
   fi
@@ -1546,6 +1567,71 @@ factory_resolve_wo() {
   esac
 
   _factory_select_wo_candidate "$repo_root" "$mode" "${candidates[@]}"
+}
+
+# Capture stdout TTY state at source time so $(factory_style ...) and
+# $(factory_link ...) still detect interactive terminals (never exported).
+if [[ -t 1 ]]; then
+  _FACTORY_STDOUT_IS_TTY=1
+else
+  _FACTORY_STDOUT_IS_TTY=0
+fi
+
+factory_color_enabled() {
+  [[ -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]] || return 1
+  [[ "${CLICOLOR_FORCE:-0}" == "1" || "${_FACTORY_STDOUT_IS_TTY:-0}" == "1" || -t 1 ]]
+}
+
+factory_style() {
+  local style="$1"
+  local text="$2"
+  if ! factory_color_enabled; then
+    printf '%s' "$text"
+    return 0
+  fi
+  local code=""
+  case "$style" in
+    bold)        code="1" ;;
+    dim)         code="2" ;;
+    red)         code="31" ;;
+    green)       code="32" ;;
+    yellow)      code="33" ;;
+    blue)        code="34" ;;
+    cyan)        code="36" ;;
+    bold_red)    code="1;31" ;;
+    bold_green)  code="1;32" ;;
+    bold_yellow) code="1;33" ;;
+    bold_cyan)   code="1;36" ;;
+    *)
+      printf '%s' "$text"
+      return 0
+      ;;
+  esac
+  printf '\033[%sm%s\033[0m' "$code" "$text"
+}
+
+factory_link() {
+  local target_path="$1"
+  local label="${2:-$target_path}"
+  if ! factory_color_enabled || [[ "${FACTORY_NO_LINKS:-0}" == "1" ]]; then
+    printf '%s' "$label"
+    return 0
+  fi
+  local abs_path="$target_path"
+  if [[ "$abs_path" != /* ]]; then
+    abs_path="${PWD}/${abs_path}"
+  fi
+  printf '\033]8;;file://%s\007%s\033]8;;\007' "$abs_path" "$label"
+}
+
+factory_copy_clipboard() {
+  local text="$1"
+  [[ -t 2 && "${TERM:-dumb}" != "dumb" && "${FACTORY_NO_CLIPBOARD:-0}" != "1" ]] || return 0
+  command -v base64 >/dev/null 2>&1 || return 0
+  local b64
+  b64="$(printf '%s' "$text" | base64 | tr -d '\r\n')"
+  [[ -n "$b64" ]] || return 0
+  printf '\033]52;c;%s\007' "$b64" >&2
 }
 
 factory_term_title() {

@@ -36,6 +36,8 @@ dev/
 │   │   ├── seed-wiki.sh         # Seed $WIKI_DIR from an existing brownfield codebase
 │   │   ├── lint-wiki.sh         # Read-only or --fix obsidian-wiki health pass
 │   │   └── check-updates.sh     # Checks agy CLI, obsidian-wiki SHA & base image freshness
+│   ├── completions/
+│   │   └── factory.bash         # State-aware Bash tab completion for factory & bin/*.sh
 │   ├── docs/
 │   │   ├── GETTING-STARTED.md   # Setup checklist & end-to-end reference guide
 │   │   ├── WALKTHROUGH.md       # Complete greenfield worked example from init to host pull
@@ -77,6 +79,12 @@ factory logs 1           # inspect failing/latest stage log (or: factory logs 1 
 factory diff 1 --stat    # inspect WO branch diff without starting ship-wo.sh
 ```
 
+State-aware Bash tab completion is auto-sourced in new container builds (`.devcontainer/Dockerfile`). In an already-running container, enable it immediately with:
+
+```bash
+source /opt/factory/completions/factory.bash
+```
+
 1. **First-time container onboarding (or after container rebuilds):**
    `init-project.sh` seeds your host Git `user.name`/`user.email` into the repo so `setup-workspace.sh` propagates them automatically into `/workspace`, and [templates/devcontainer.json](templates/devcontainer.json) mounts shared `factory-agy-cli` and `factory-agy-config` Docker volumes so your `agy` OAuth sign-in persists across rebuilds and sibling projects. Open a terminal inside the project devcontainer and run:
    ```bash
@@ -85,14 +93,14 @@ factory diff 1 --stat    # inspect WO branch diff without starting ship-wo.sh
    It verifies `/workspace`, Git identity, `agy` login (or `GEMINI_API_KEY`), role model IDs, and the project contract checks (`setup-container.sh --check` / `factory doctor` runs non-interactively, and `setup-container.sh --onboard` launches `/factory-onboard` to configure `AGENTS.md` and `scripts/verify.sh`). Stage runs copy allowlisted auth files automatically into each stage's ephemeral `HOME`.
 2. **Plan a Work Order:**
    ```bash
-   factory plan csv-export    # or: plan-wo.sh csv-export (--resume / --approve / --run / -y)
+   factory plan csv-export "Add --csv flag"  # or: plan-wo.sh csv-export (--resume / --approve / --run / --no-auto-prompt / -y)
    ```
-   Inside `agy`, run `/factory-plan docs/work-orders/WO-001-csv-export.md`, then exit and confirm approval to commit the Work Order (and optionally start the pipeline right away).
+   By default, `plan-wo.sh` passes `/factory-plan docs/work-orders/WO-NNN-<slug>.md` (plus any inline goal text) directly to `agy --prompt-interactive`; pass `--no-auto-prompt` (or `FACTORY_INTERACTIVE_PROMPT=0`) to launch plain `agy` with an OSC-52 clipboard copy instead. Exit `agy` and confirm approval to commit the Work Order (and optionally start the pipeline right away).
 3. **Run the automated factory pipeline (`build` -> `verify.sh` -> `qa` -> `review`):**
    ```bash
-   factory run 1              # or: run-wo.sh docs/work-orders/WO-001-csv-export.md
+   factory run --compact 1    # or: run-wo.sh [--dry-run] [--ship] [--compact|-q|--verbose] 1
    ```
-   By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. It also checkpoints passed stages in `.worktrees/.logs/<slug>/stage.state`: after a QA or Review timeout/crash (or uncommitted-QA exit), re-running `run-wo.sh` automatically resumes at `[3/4] QA` or `[4/4] REVIEW` without re-running already-passed stages (preserving in-scope `tests/acceptance/` drafts for QA). Override retry limits with `--max-attempts N` (e.g. `run-wo.sh --max-attempts 1 ...`), or pass `--fresh` to wipe the worktree, checkpoint, and logs and restart cleanly from Attempt 1.
+   By default, `run-wo.sh` automatically retries retryable engineering defects (`verify.sh` failure, QA `FAIL`, or Review `REQUEST CHANGES`) up to `FACTORY_MAX_ATTEMPTS` (`3`), rotating prior logs (`verify.prev.log`, `qa.prev.log`, `review.prev.log`) into the next attempt while halting immediately on boundary violations, `VERDICT: BLOCK`, or timeouts. It also checkpoints passed stages in `.worktrees/.logs/<slug>/stage.state`: after a QA or Review timeout/crash (or uncommitted-QA exit), re-running `run-wo.sh` automatically resumes at `[3/4] QA` or `[4/4] REVIEW` without re-running already-passed stages (preserving in-scope `tests/acceptance/` drafts for QA). Use `--compact` (`-q` / `FACTORY_COMPACT=1`) to write full transcripts to logs while showing only headers, heartbeats, verdicts, and failure tails; `--dry-run` for a zero-token pre-flight check; `--ship` to hand off into `ship-wo.sh` on pass; `--max-attempts N` to override retry limits; or `--fresh` to wipe the worktree, checkpoint, and logs and restart cleanly from Attempt 1.
 4. **Ship locally and pull onto your host:**
    ```bash
    factory ship 1             # or: ship-wo.sh (auto-selects when one verified WO is ready)
@@ -183,6 +191,8 @@ Manual checklist:
 | :--- | :--- | :--- |
 | `PLAN_MODEL` / `BUILD_MODEL` / `QA_MODEL` / `REVIEW_MODEL` / `WIKI_MODEL` | See `lib/common.sh` | Override model IDs validated against `agy models`. |
 | `AGY_BIN` / `AGY_FLAGS` | `agy` / `--dangerously-skip-permissions` | Swap coding harness binary or override extra CLI flags passed to headless stages (`-p`); set `AGY_FLAGS=""` to disable, or include `--dangerously-skip-permissions` when adding custom flags. Interactive stages (`plan-wo.sh`, `--onboard`) ignore `AGY_FLAGS`. |
+| `FACTORY_INTERACTIVE_PROMPT` | `1` | Pass initial `/factory-plan ...` prompt via `agy --prompt-interactive` in `plan-wo.sh` (`0` launches plain `agy` and copies via OSC-52). |
+| `FACTORY_COMPACT` | `0` | Default `run-wo.sh` output mode (`1` redirects full stage output to logs and prints headers, heartbeat, verdicts & failure tails; overridable via `--compact`/`-q` or `--verbose`). |
 | `FACTORY_ISOLATE_UID` | `auto` | Per-stage UID isolation (`auto`, `1`/`true`/`yes`, or `0`/`false`/`no`). `auto` activates whenever `run-stage` is runnable via one-way `sudo`. |
 | `FACTORY_STAGE_CACHE` | `1` | Per-role persistent toolchain caches at `/var/cache/factory/{build,qa}` (`1` enabled, `0` bypasses to ephemeral `$STAGE_HOME`). |
 | `FACTORY_AUTH_COPY_PATHS` | `.gemini/antigravity-cli:.gemini/oauth_creds.json:.gemini/google_accounts.json:.config/antigravity` | Colon-separated `$HOME`-relative auth files/dirs copied into each stage's ephemeral `HOME` (customization dirs and keys skipped). |

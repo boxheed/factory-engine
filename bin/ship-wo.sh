@@ -191,13 +191,17 @@ else
   fi
 fi
 
-echo "=== Diff Summary (${TARGET_BRANCH}...${BRANCH_NAME}) ==="
+echo "$(factory_style bold "=== Diff Summary (${TARGET_BRANCH}...${BRANCH_NAME}) ===")"
 git diff --stat "${TARGET_BRANCH}...${BRANCH_NAME}"
 
 echo ""
-echo "=== Factory Provenance ==="
+echo "$(factory_style bold "=== Factory Provenance ===")"
 cat "$TRAILERS_FILE"
-echo "HMAC-Signature: ${HMAC_STATUS}"
+if [[ "$HMAC_STATUS" == VERIFIED* ]]; then
+  echo "HMAC-Signature: $(factory_style green "$HMAC_STATUS")"
+else
+  echo "HMAC-Signature: $(factory_style yellow "$HMAC_STATUS")"
+fi
 echo "Metadata: Manual-Edits=${MANUAL_EDITS} (${MANUAL_EDITS_SOURCE}), Quota-Hit=${QUOTA_HIT}"
 
 if [[ "$ASSUME_YES" != true ]]; then

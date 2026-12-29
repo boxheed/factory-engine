@@ -24,8 +24,15 @@ MODELS
   exit 0
 fi
 
-# Interactive planner invocation (no -p)
-if [[ "${1:-}" == "--model" && $# -eq 2 ]]; then
+# Interactive planner invocation (no -p; accepts optional --prompt-interactive)
+if [[ "${1:-}" == "--model" && ( $# -eq 2 || ( $# -eq 4 && "${3:-}" == "--prompt-interactive" ) ) ]]; then
+  if [[ -n "${STUB_INTERACTIVE_LOG:-}" ]]; then
+    if [[ $# -eq 4 ]]; then
+      printf 'PROMPT:%s\n' "$4" > "$STUB_INTERACTIVE_LOG"
+    else
+      printf 'NO_PROMPT\n' > "$STUB_INTERACTIVE_LOG"
+    fi
+  fi
   wo="$(find docs/work-orders -maxdepth 1 -name 'WO-[0-9][0-9][0-9]-*.md' | sort | tail -n 1)"
   if [[ -n "$wo" ]]; then
     printf '\n## Planned Notes\n- Planned by usability stub\n' >> "$wo"
@@ -36,12 +43,18 @@ fi
 ROLE="${FACTORY_ROLE:-}"
 case "$ROLE" in
   build)
+    echo "VERBOSE_BUILD_MARKER_12345"
     mkdir -p src
     printf 'export const ok = true;\n// build %s\n' "$(git rev-list --count HEAD)" >> src/app.js
     git add src/app.js
     git commit -q -m "feat(app): implement feature"
     ;;
   qa)
+    if [[ "${STUB_USABILITY_QA_FAIL:-0}" == "1" ]]; then
+      echo "QA_COMPACT_TAIL_DEFECT_98765"
+      echo "VERDICT: FAIL"
+      exit 0
+    fi
     mkdir -p tests/acceptance
     printf '#!/usr/bin/env bash\n# qa %s\nexit 0\n' "$(git rev-list --count HEAD)" > tests/acceptance/wo.sh
     chmod +x tests/acceptance/wo.sh
@@ -311,5 +324,157 @@ fi
 ALL_DONE_STATUS="$(cd "$PROJ" && factory status)"
 assert_contains "$ALL_DONE_STATUS" "2 Done" "factory status summarizes 2 Done WOs"
 assert_contains "$ALL_DONE_STATUS" "All caught up" "factory status reports caught-up next step"
+
+# --- Test 10: Batch 2A — plan-wo.sh --prompt-interactive, inline goal, and --no-auto-prompt ---
+INT_LOG="${TMP_ROOT}/interactive.log"
+PLAN_GOAL_OUT="$(cd "$PROJ" && STUB_INTERACTIVE_LOG="$INT_LOG" bash -c "printf 'y\n' | plan-wo.sh goal-demo 'Add JSON output'")"
+assert_contains "$(cat "$INT_LOG")" "PROMPT:/factory-plan docs/work-orders/WO-003-goal-demo.md" "plan-wo.sh passed /factory-plan via --prompt-interactive"
+assert_contains "$(cat "$INT_LOG")" "Goal: Add JSON output" "plan-wo.sh appended inline goal to --prompt-interactive"
+assert_contains "$PLAN_GOAL_OUT" "with initial prompt:" "plan-wo.sh printed initial prompt notice"
+
+PLAN_NOAUTO_OUT="$(cd "$PROJ" && STUB_INTERACTIVE_LOG="$INT_LOG" bash -c "printf 'n\n' | plan-wo.sh --no-auto-prompt noauto-demo")"
+assert_eq "$(cat "$INT_LOG")" "NO_PROMPT" "plan-wo.sh --no-auto-prompt omits --prompt-interactive"
+assert_contains "$PLAN_NOAUTO_OUT" "/factory-plan docs/work-orders/WO-004-noauto-demo.md" "plan-wo.sh --no-auto-prompt prints manual command"
+# Commit Draft WO-004 so main stays clean for Test 13 (run-wo.sh --ship) and Test 15 (completion)
+git -C "$PROJ" add docs/work-orders/WO-004-noauto-demo.md
+git -C "$PROJ" commit -q -m "docs(wo): add draft WO-004"
+
+# --- Test 11: Batch 2A — run-wo.sh --dry-run (no side effects & checkpoint detection) ---
+DRY_OUT="$(cd "$PROJ" && run-wo.sh --dry-run 3)"
+assert_contains "$DRY_OUT" "Dry Run: WO-003" "run-wo.sh --dry-run prints header"
+assert_contains "$DRY_OUT" "[1/4] BUILD" "run-wo.sh --dry-run reports initial BUILD stage"
+assert_dir_missing "${PROJ}/.worktrees/wo-003-goal-demo" "run-wo.sh --dry-run does not create worktree"
+
+# Simulate a valid QA checkpoint and verify --dry-run detects it read-only
+mkdir -p "${PROJ}/.worktrees/wo-003-goal-demo" "${PROJ}/.worktrees/.logs/wo-003-goal-demo"
+git clone --quiet --local --no-hardlinks "$PROJ" "${PROJ}/.worktrees/wo-003-goal-demo"
+CP_SHA="$(git -C "${PROJ}/.worktrees/wo-003-goal-demo" rev-parse HEAD)"
+printf 'ok\n' > "${PROJ}/.worktrees/.logs/wo-003-goal-demo/verify.log"
+cat <<EOF > "${PROJ}/.worktrees/.logs/wo-003-goal-demo/stage.state"
+STATE_VERSION=1
+BUILD_SHA=${CP_SHA}
+VERIFY_PASSED_SHA=${CP_SHA}
+RESUME_STAGE=qa
+RESUME_REASON=qa_interrupted
+EOF
+DRY_RESUME_OUT="$(cd "$PROJ" && run-wo.sh --dry-run 3)"
+assert_contains "$DRY_RESUME_OUT" "[3/4] QA (resumed from checkpoint)" "run-wo.sh --dry-run detects resumable QA checkpoint"
+rm -rf "${PROJ}/.worktrees/wo-003-goal-demo" "${PROJ}/.worktrees/.logs/wo-003-goal-demo"
+
+# --- Test 12: Batch 2A — run-wo.sh --compact (pass summary & failure tail) ---
+COMPACT_OUT="$(cd "$PROJ" && run-wo.sh --compact 3)"
+if [[ "$COMPACT_OUT" == *"VERBOSE_BUILD_MARKER_12345"* ]]; then
+  fail "run-wo.sh --compact leaked verbose build output to stdout"
+else
+  pass "run-wo.sh --compact suppressed verbose build output from stdout"
+fi
+assert_contains "$(cat "${PROJ}/.worktrees/.logs/wo-003-goal-demo/build.log")" "VERBOSE_BUILD_MARKER_12345" "run-wo.sh --compact still wrote full output to build.log"
+assert_contains "$COMPACT_OUT" "-> Build committed" "run-wo.sh --compact prints build pass summary"
+assert_contains "$COMPACT_OUT" "-> Sensor PASS" "run-wo.sh --compact prints sensor pass summary"
+assert_contains "$COMPACT_OUT" "-> QA VERDICT: PASS" "run-wo.sh --compact prints QA pass summary"
+assert_contains "$COMPACT_OUT" "-> Review VERDICT: APPROVE" "run-wo.sh --compact prints review pass summary"
+
+COMPACT_FAIL_ERR="${TMP_ROOT}/compact-fail.err"
+if (cd "$PROJ" && STUB_USABILITY_QA_FAIL=1 run-wo.sh --compact --fresh --max-attempts 1 3 >/dev/null 2>"$COMPACT_FAIL_ERR"); then
+  fail "run-wo.sh --compact unexpectedly passed on qa_fail"
+else
+  pass "run-wo.sh --compact fails on qa_fail"
+fi
+assert_contains "$(cat "$COMPACT_FAIL_ERR")" "QA_COMPACT_TAIL_DEFECT_98765" "run-wo.sh --compact prints failure tail from qa.log"
+assert_contains "$(cat "$COMPACT_FAIL_ERR")" "factory logs 3 qa" "run-wo.sh --compact prints factory logs hint"
+
+# --- Test 13: Batch 2A — run-wo.sh --ship chains into human-gated ship-wo.sh ---
+SHIP_CHAIN_OUT="$(cd "$PROJ" && printf 'y\n' | run-wo.sh --compact --fresh --ship 3)"
+assert_contains "$SHIP_CHAIN_OUT" "Handing off to ship-wo.sh" "run-wo.sh --ship hands off to ship-wo.sh"
+assert_file_exists "${OUTBOX}/wo-003-goal-demo.bundle" "run-wo.sh --ship exported bundle to outbox"
+
+# --- Test 14: Batch 2A — factory_style & factory_link honor NO_COLOR and CLICOLOR_FORCE ---
+(
+  # shellcheck source=lib/common.sh
+  source "${ENGINE_ROOT}/lib/common.sh"
+  plain_s="$(NO_COLOR=1 CLICOLOR_FORCE=1 factory_style green "OK")"
+  assert_eq "$plain_s" "OK" "factory_style respects NO_COLOR=1 even when CLICOLOR_FORCE=1"
+
+  color_s="$(unset NO_COLOR; TERM=xterm-256color CLICOLOR_FORCE=1 factory_style green "OK")"
+  assert_contains "$color_s" $'\033[32mOK\033[0m' "factory_style emits ANSI SGR when CLICOLOR_FORCE=1"
+
+  plain_l="$(NO_COLOR=1 CLICOLOR_FORCE=1 factory_link "docs/work-orders/WO-001.md")"
+  assert_eq "$plain_l" "docs/work-orders/WO-001.md" "factory_link emits plain path when NO_COLOR=1"
+
+  osc_l="$(cd "$PROJ" && unset NO_COLOR; TERM=xterm-256color CLICOLOR_FORCE=1 factory_link "docs/work-orders/WO-001.md")"
+  assert_contains "$osc_l" $'\033]8;;file://' "factory_link emits OSC-8 hyperlink when CLICOLOR_FORCE=1"
+)
+
+# Real PTY regression test: command substitution $(factory_style ...) must still emit ANSI/OSC-8 on a real TTY
+if command -v python3 >/dev/null 2>&1; then
+  PTY_OUT="$(cd "$PROJ" && unset NO_COLOR CLICOLOR_FORCE; TERM=xterm-256color python3 -c '
+import os, pty, select, subprocess
+master, slave = pty.openpty()
+cmd = ["bash", "-c", "source \"$1\" && echo \"$(factory_style green OK)\" && echo \"$(factory_link docs/work-orders/WO-001.md)\"", "_", os.environ["ENGINE_ROOT"] + "/lib/common.sh"]
+proc = subprocess.Popen(cmd, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+chunks = []
+while True:
+    r, _, _ = select.select([master], [], [], 5.0)
+    if not r:
+        break
+    try:
+        data = os.read(master, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    chunks.append(data)
+os.close(master)
+proc.wait()
+print(b"".join(chunks).decode("utf-8", errors="replace"), end="")
+')"
+  assert_contains "$PTY_OUT" $'\033[32mOK\033[0m' "command-substituted factory_style emits ANSI on a real PTY"
+  assert_contains "$PTY_OUT" $'\033]8;;file://' "command-substituted factory_link emits OSC-8 on a real PTY"
+else
+  printf '  SKIP: python3 unavailable for PTY color test\n'
+fi
+
+PIPED_STATUS="$(cd "$PROJ" && unset NO_COLOR CLICOLOR_FORCE; TERM=xterm-256color factory status | cat)"
+if [[ "$PIPED_STATUS" == *$'\033['* ]]; then
+  fail "piped factory status unexpectedly emitted ANSI escape codes"
+else
+  pass "piped factory status emits no ANSI escape codes"
+fi
+
+# --- Test 15: Batch 2A — state-aware Bash tab completion ---
+(
+  cd "$PROJ"
+  printf 'y\n' | plan-wo.sh comp-run >/dev/null
+)
+COMP_OUT="$(cd "$PROJ" && bash -c '
+  source "$1"
+  COMP_WORDS=(factory "")
+  COMP_CWORD=1
+  _factory_completions
+  printf "TOP:%s\n" "${COMPREPLY[*]}"
+  COMP_WORDS=(factory run "")
+  COMP_CWORD=2
+  _factory_completions
+  printf "RUN:%s\n" "${COMPREPLY[*]}"
+  COMP_WORDS=(factory wiki "")
+  COMP_CWORD=2
+  _factory_completions
+  printf "WIKI:%s\n" "${COMPREPLY[*]}"
+  COMP_WORDS=(factory approve "")
+  COMP_CWORD=2
+  _factory_completions
+  printf "DRAFT:%s\n" "${COMPREPLY[*]}"
+' _ "${ENGINE_ROOT}/completions/factory.bash")"
+COMP_RUN_LINE="$(printf '%s\n' "$COMP_OUT" | grep '^RUN:' || true)"
+assert_contains "$COMP_OUT" "status" "completion lists top-level subcommands"
+assert_contains "$COMP_RUN_LINE" "RUN:5 wo-005-comp-run" "completion for run includes Approved WO-005"
+if [[ "$COMP_RUN_LINE" == *"wo-004-noauto-demo"* ]]; then
+  fail "completion for run unexpectedly included Draft WO-004"
+else
+  pass "completion for run excludes Draft WO-004"
+fi
+assert_contains "$COMP_OUT" "DRAFT:4 wo-004-noauto-demo" "completion for approve includes Draft WO-004"
+assert_contains "$COMP_OUT" "WIKI:lint seed" "completion for wiki lists lint and seed"
 
 finish_tests "test-usability"
