@@ -217,9 +217,18 @@ echo "=== Extracting ${BUNDLE_FILE} from ${OUTBOX_VOLUME} ==="
 run_in_outbox 'cat "/outbox/$1"' "$BUNDLE_FILE" > "$TMP_BUNDLE"
 
 if [[ "$ALLOW_MERGE" == true ]]; then
-  git -C "$REPO_ROOT" pull "$TMP_BUNDLE" "$TARGET_BRANCH"
+  git -C "$REPO_ROOT" pull --no-rebase --no-edit "$TMP_BUNDLE" "$TARGET_BRANCH"
 else
-  git -C "$REPO_ROOT" pull --ff-only "$TMP_BUNDLE" "$TARGET_BRANCH"
+  rc=0
+  git -C "$REPO_ROOT" pull --ff-only "$TMP_BUNDLE" "$TARGET_BRANCH" || rc=$?
+  if (( rc != 0 )); then
+    echo "" >&2
+    echo "Hint: Fast-forward pull failed (the host branch '${TARGET_BRANCH}' and bundle have likely diverged)." >&2
+    echo "To merge the bundle into '${TARGET_BRANCH}', re-run with --allow-merge:" >&2
+    echo "  $(basename "$0") --allow-merge${BUNDLE_ARG:+ ${BUNDLE_ARG}}" >&2
+    echo "After merging on the host, run 'sync-from-host.sh' inside the container to fast-forward /workspace." >&2
+    exit "$rc"
+  fi
 fi
 
 echo ""

@@ -597,6 +597,34 @@ else
   pass "pull-outbox.sh rejects dirty host working tree"
 fi
 
+# 9b. Diverging branches: ff-only failure suggests --allow-merge, and --allow-merge succeeds
+git -C "$HOST9" checkout -- README.md
+printf 'host-only\n' > "${HOST9}/host-diverge.txt"
+git -C "$HOST9" add host-diverge.txt
+git -C "$HOST9" commit -q -m "chore: host-only commit"
+printf 'ws-only\n' > "${WS9}/ws-diverge.txt"
+git -C "$WS9" add ws-diverge.txt
+git -C "$WS9" commit -q -m "feat: wo-003 diverge"
+git -C "$WS9" bundle create "${OUTBOX9}/wo-003-diverge.bundle" main >/dev/null
+
+DIV_RC=0
+DIV_OUT="$(cd "$HOST9" && DOCKER_BIN="$DOCKER_STUB9" STUB_OUTBOX="$OUTBOX9" STUB_EXPECTED_VOL="canary-demo-outbox" "$PULL_OUTBOX_SCRIPT" wo-003-diverge 2>&1)" || DIV_RC=$?
+if (( DIV_RC != 0 )); then
+  pass "pull-outbox.sh fails ff-only pull on diverged branch"
+else
+  fail "pull-outbox.sh unexpectedly ff-pulled diverged branch"
+fi
+assert_contains "$DIV_OUT" "--allow-merge wo-003-diverge" "pull-outbox.sh suggests --allow-merge with bundle arg on divergence"
+assert_contains "$DIV_OUT" "sync-from-host.sh" "pull-outbox.sh mentions sync-from-host.sh after host merge"
+
+if (cd "$HOST9" && GIT_MERGE_AUTOEDIT=no DOCKER_BIN="$DOCKER_STUB9" STUB_OUTBOX="$OUTBOX9" STUB_EXPECTED_VOL="canary-demo-outbox" "$PULL_OUTBOX_SCRIPT" --allow-merge wo-003-diverge >/dev/null 2>&1); then
+  pass "pull-outbox.sh --allow-merge merges diverged bundle into host"
+else
+  fail "pull-outbox.sh --allow-merge failed on diverged bundle"
+fi
+assert_file_exists "${HOST9}/ws-diverge.txt" "merged bundle file is present on host"
+assert_file_exists "${HOST9}/host-diverge.txt" "host-only file preserved after merge"
+
 # 10. Brownfield onboarding: --devcontainer modes, AGENTS.md checks, --branch pin, export-outbox.sh
 EXPORT_OUTBOX_SCRIPT="${ENGINE_ROOT}/bin/export-outbox.sh"
 
