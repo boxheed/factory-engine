@@ -22,6 +22,7 @@ dev/
 │   │       └── maintenance.yml  # Weekly --no-cache rebuild, osv-scanner CVE scan & update alerts
 │   ├── bin/                     # On PATH inside container (/opt/factory/bin)
 │   │   ├── init-project.sh      # Host bootstrapper to scaffold/onboard a sibling project
+│   │   ├── upgrade-project.sh   # Host helper to audit/upgrade existing projects safely
 │   │   ├── pull-outbox.sh       # Host helper to pull shipped/exported /outbox bundles safely
 │   │   ├── export-outbox.sh     # Export non-WO commits (onboarding, wiki) to /outbox bundle
 │   │   ├── setup-container.sh   # Guided container onboarding (Git identity, agy login, contract check)
@@ -129,7 +130,7 @@ See **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** for the general guide
 ./factory-engine/bin/init-project.sh [--stack auto|node|python|java|go|rust|bash] <your-project>
 ```
 
-`--stack auto` (default) inspects existing manifests to tune toolchain build args (`INSTALL_JAVA`, `INSTALL_PYTHON`, `INSTALL_GO`, `INSTALL_RUST`), pre-fill `AGENTS.md` commands on new repos, and generate a stack-appropriate `scripts/verify.sh`. Existing non-factory `.devcontainer/devcontainer.json` files default to `--devcontainer side-by-side` (also supports `replace` and `keep`), existing `AGENTS.md` files are preserved for `/factory-onboard` reconciliation, and `--branch <name>` pins `DEFAULT_BRANCH` in `containerEnv`. See **[docs/BROWNFIELD.md](docs/BROWNFIELD.md)** for the full brownfield workflow (host commit before container start, VS Code picker, `seed-wiki.sh`, and `export-outbox.sh`).
+`--stack auto` (default) inspects existing manifests to tune toolchain build args (`INSTALL_JAVA`, `INSTALL_PYTHON`, `INSTALL_GO`, `INSTALL_RUST`), pre-fill `AGENTS.md` commands on new repos, and generate a stack-appropriate `scripts/verify.sh`. Existing non-factory `.devcontainer/devcontainer.json` files default to `--devcontainer side-by-side` (also supports `replace` and `keep`), existing `AGENTS.md` files are preserved for `/factory-onboard` reconciliation, and `--branch <name>` pins `DEFAULT_BRANCH` in `containerEnv`. See **[docs/BROWNFIELD.md](docs/BROWNFIELD.md)** for the full brownfield workflow (host commit before container start, VS Code picker, `seed-wiki.sh`, and `export-outbox.sh`). To audit or upgrade an already-onboarded project later, run `./factory-engine/bin/upgrade-project.sh [--diff] [--apply] <your-project>`.
 
 Manual checklist:
 

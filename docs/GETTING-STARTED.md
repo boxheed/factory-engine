@@ -140,6 +140,8 @@ Run from your project's root directory on the host (Git Bash on Windows, or macO
 
 ## Day-2 Upkeep & Troubleshooting
 
+- **Upkeep commands on the host:**
+  - `../factory-engine/bin/upgrade-project.sh [--diff] [--apply]` — audits an existing project against current `factory-engine` templates (`--pids-limit`, shared auth volumes, `TEMPLATE.md` markers, `.gitignore`/`.gitattributes`, executable modes, `AGENTS.md` anchors) and applies safe upgrades with `--apply`.
 - **Upkeep commands inside the container:**
   - `sync-from-host.sh` — fast-forwards your current `/workspace` branch from new host commits.
   - `seed-wiki.sh [focus-path ...]` — seeds or enriches `$WIKI_DIR` from an existing brownfield codebase under `FACTORY_ROLE=wiki` (leaves edits unstaged for review).

@@ -769,4 +769,167 @@ else
 fi
 assert_eq "$(git -C "$HOST10" rev-parse HEAD)" "$WS10_SHA" "host develop advanced to exported onboarding commit"
 
+# 11. upgrade-project.sh: safe dry-run audit & customization-preserving --apply
+UPGRADE_SCRIPT="${ENGINE_ROOT}/bin/upgrade-project.sh"
+
+if "$UPGRADE_SCRIPT" --help >/dev/null 2>&1; then
+  pass "upgrade-project.sh --help exits 0"
+else
+  fail "upgrade-project.sh --help failed"
+fi
+
+if "$UPGRADE_SCRIPT" "$ENGINE_ROOT" >/dev/null 2>&1; then
+  fail "upgrade-project.sh allowed targeting factory-engine itself"
+else
+  pass "upgrade-project.sh rejects target inside factory-engine"
+fi
+
+TMP11="$(make_temp_dir)"
+HOME11="${TMP11}/home"
+mkdir -p "$HOME11"
+cat <<'EOF' > "${HOME11}/.gitconfig"
+[user]
+  name = Upgrade Tester
+  email = upgrade@local
+[commit]
+  gpgsign = false
+EOF
+
+# 11a. Fresh init-project.sh repo passes dry-run with exit 0
+UPG_FRESH="${TMP11}/fresh-proj"
+HOME="$HOME11" "$INIT_SCRIPT" --stack node "$UPG_FRESH" >/dev/null 2>&1
+UPG_FRESH_RC=0
+"$UPGRADE_SCRIPT" "$UPG_FRESH" >/dev/null 2>&1 || UPG_FRESH_RC=$?
+assert_eq "$UPG_FRESH_RC" "0" "upgrade-project.sh dry-run exits 0 on fresh project"
+
+# 11b. Drifted project: dry-run reports issues without mutating, --apply upgrades cleanly, re-run exits 0
+UPG_DRIFT="${TMP11}/drifted-proj"
+init_git_repo "$UPG_DRIFT"
+mkdir -p "${UPG_DRIFT}/.devcontainer" "${UPG_DRIFT}/docs/work-orders" "${UPG_DRIFT}/scripts" "${UPG_DRIFT}/tests/acceptance" "${UPG_DRIFT}/docs/wiki"
+cat <<'EOF' > "${UPG_DRIFT}/.devcontainer/devcontainer.json"
+{
+  "name": "Custom Factory",
+  "customizations": {
+    "vscode": {
+      "extensions": ["esbenp.prettier-vscode"]
+    }
+  },
+  "mounts": [
+    "source=${localWorkspaceFolder},target=/repo,type=bind,readonly",
+    "source=${localWorkspaceFolder}/../factory-engine,target=/opt/factory,type=bind,readonly",
+    "source=${localWorkspaceFolderBasename}-outbox,target=/outbox,type=volume"
+  ],
+  "runArgs": [
+    "--cap-drop=ALL",
+    "--cap-add=CHOWN",
+    "--cap-add=SETUID",
+    "--cap-add=SETGID",
+    "--cap-add=AUDIT_WRITE",
+    "--pids-limit=512"
+  ],
+  "postStartCommand": "/opt/factory/bin/setup-workspace.sh /repo /workspace",
+  "containerEnv": {
+    "FACTORY_HOME": "/opt/factory",
+    "FACTORY_OUTBOX_DIR": "/outbox",
+    "DEFAULT_BRANCH": "develop"
+  }
+}
+EOF
+cat <<'EOF' > "${UPG_DRIFT}/docs/work-orders/TEMPLATE.md"
+# WO-000: Old Template
+
+- **Status:** Draft
+EOF
+printf 'node_modules/\n' > "${UPG_DRIFT}/.gitignore"
+cat <<'EOF' > "${UPG_DRIFT}/scripts/verify.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+./gradlew check
+EOF
+cat <<'EOF' > "${UPG_DRIFT}/AGENTS.md"
+# App
+Run `./scripts/verify.sh` and `tests/acceptance/`. See `docs/work-orders/` and `docs/wiki/index.md`.
+EOF
+git -C "$UPG_DRIFT" add -A
+git -C "$UPG_DRIFT" commit -q -m "chore: drifted setup"
+
+UPG_DRY_RC=0
+UPG_DRY_OUT="$("$UPGRADE_SCRIPT" "$UPG_DRIFT" 2>&1)" || UPG_DRY_RC=$?
+assert_eq "$UPG_DRY_RC" "2" "upgrade-project.sh dry-run exits 2 when upgrades are available"
+assert_contains "$UPG_DRY_OUT" "--pids-limit=512" "upgrade-project.sh reports outdated --pids-limit"
+assert_contains "$UPG_DRY_OUT" "shared agy auth volume" "upgrade-project.sh reports missing auth volumes"
+assert_contains "$UPG_DRY_OUT" "without --no-daemon" "upgrade-project.sh warns on gradlew without --no-daemon"
+assert_contains "$(cat "${UPG_DRIFT}/.devcontainer/devcontainer.json")" '"--pids-limit=512"' "dry-run leaves devcontainer.json unmodified"
+
+UPG_APPLY_RC=0
+"$UPGRADE_SCRIPT" --apply --diff "$UPG_DRIFT" >/dev/null 2>&1 || UPG_APPLY_RC=$?
+assert_eq "$UPG_APPLY_RC" "0" "upgrade-project.sh --apply exits 0"
+
+DRIFT_DC="$(cat "${UPG_DRIFT}/.devcontainer/devcontainer.json")"
+assert_contains "$DRIFT_DC" '"--pids-limit=2048"' "upgrade-project.sh --apply bumps --pids-limit to 2048"
+assert_contains "$DRIFT_DC" "factory-agy-cli" "upgrade-project.sh --apply adds factory-agy-cli mount"
+assert_contains "$DRIFT_DC" "factory-agy-config" "upgrade-project.sh --apply adds factory-agy-config mount"
+assert_contains "$DRIFT_DC" "esbenp.prettier-vscode" "upgrade-project.sh --apply preserves user customizations"
+assert_contains "$DRIFT_DC" '"DEFAULT_BRANCH": "develop"' "upgrade-project.sh --apply preserves DEFAULT_BRANCH"
+if jq -e . "${UPG_DRIFT}/.devcontainer/devcontainer.json" >/dev/null 2>&1; then
+  pass "upgrade-project.sh --apply produced valid JSON"
+else
+  fail "upgrade-project.sh --apply produced invalid JSON"
+fi
+assert_contains "$(cat "${UPG_DRIFT}/.gitignore")" ".worktrees/" "upgrade-project.sh --apply appends .worktrees/ to .gitignore"
+assert_file_exists "${UPG_DRIFT}/.gitattributes" "upgrade-project.sh --apply creates .gitattributes"
+assert_file_exists "${UPG_DRIFT}/docs/work-orders/TEMPLATE.md.pre-upgrade.bak" "upgrade-project.sh --apply backs up outdated TEMPLATE.md"
+assert_contains "$(cat "${UPG_DRIFT}/docs/work-orders/TEMPLATE.md")" '/factory-review' "upgrade-project.sh --apply restores required TEMPLATE.md markers"
+assert_eq "$(git -C "$UPG_DRIFT" ls-files -s scripts/verify.sh | awk '{print $1}')" "100755" "upgrade-project.sh --apply sets scripts/verify.sh mode to 100755"
+
+UPG_RECHECK_RC=0
+"$UPGRADE_SCRIPT" "$UPG_DRIFT" >/dev/null 2>&1 || UPG_RECHECK_RC=$?
+assert_eq "$UPG_RECHECK_RC" "0" "upgrade-project.sh is idempotent after --apply (dry-run exits 0)"
+
+# 11c. Side-by-side brownfield layout upgrades .devcontainer/factory/devcontainer.json without touching original
+UPG_SBS="${TMP11}/sbs-proj"
+init_git_repo "$UPG_SBS"
+mkdir -p "${UPG_SBS}/.devcontainer/factory"
+printf '{"name": "Original Team Devcontainer"}\n' > "${UPG_SBS}/.devcontainer/devcontainer.json"
+cat <<'EOF' > "${UPG_SBS}/.devcontainer/factory/devcontainer.json"
+{
+  "name": "Side-by-Side Factory",
+  "build": {
+    "dockerfile": "../../factory-engine/.devcontainer/Dockerfile",
+    "context": "../../factory-engine/.devcontainer"
+  },
+  "mounts": [
+    "source=${localWorkspaceFolder},target=/repo,type=bind,readonly",
+    "source=${localWorkspaceFolder}/../factory-engine,target=/opt/factory,type=bind,readonly",
+    "source=${localWorkspaceFolderBasename}-outbox,target=/outbox,type=volume",
+    "source=factory-agy-cli,target=/home/vscode/.gemini/antigravity-cli,type=volume",
+    "source=factory-agy-config,target=/home/vscode/.config/antigravity,type=volume"
+  ],
+  "runArgs": [
+    "--cap-drop=ALL",
+    "--cap-add=CHOWN",
+    "--cap-add=SETUID",
+    "--cap-add=SETGID",
+    "--cap-add=AUDIT_WRITE",
+    "--pids-limit=512"
+  ],
+  "postStartCommand": "/opt/factory/bin/setup-workspace.sh /repo /workspace",
+  "containerEnv": {
+    "FACTORY_HOME": "/opt/factory",
+    "FACTORY_OUTBOX_DIR": "/outbox"
+  }
+}
+EOF
+git -C "$UPG_SBS" add -A
+git -C "$UPG_SBS" commit -q -m "chore: side-by-side brownfield"
+"$UPGRADE_SCRIPT" --apply "$UPG_SBS" >/dev/null 2>&1
+assert_eq "$(cat "${UPG_SBS}/.devcontainer/devcontainer.json")" '{"name": "Original Team Devcontainer"}' "side-by-side upgrade leaves original devcontainer.json untouched"
+assert_contains "$(cat "${UPG_SBS}/.devcontainer/factory/devcontainer.json")" "../../../factory-engine/.devcontainer" "side-by-side upgrade fixes relative Dockerfile/context paths"
+assert_contains "$(cat "${UPG_SBS}/.devcontainer/factory/devcontainer.json")" '"--pids-limit=2048"' "side-by-side upgrade bumps --pids-limit to 2048"
+if jq -e . "${UPG_SBS}/.devcontainer/factory/devcontainer.json" >/dev/null 2>&1; then
+  pass "side-by-side upgraded devcontainer.json is valid JSON"
+else
+  fail "side-by-side upgraded devcontainer.json is invalid JSON"
+fi
+
 finish_tests "test-workspace"
