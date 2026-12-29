@@ -18,6 +18,8 @@ This document details the Ring-0 containment model, per-stage UID isolation, con
 | `/usr/local/libexec/factory/run-stage` | `root:root` | `0755` | Root-owned stage launcher invoked via one-way `sudo`. |
 | `/home/vscode` | `vscode:vscode` | `0700` | Human/orchestrator config and `~/.factory/hmac.key`. |
 | `factory-agy-cli` / `factory-agy-config` | Docker named volumes (`vscode:vscode`) | `0700` | Persistent interactive `agy` auth (`/home/vscode/.gemini/antigravity-cli`, `/home/vscode/.config/antigravity`) shared across rebuilds and projects; copied via allowlist into ephemeral `STAGE_HOME`, inaccessible to `factory-*` UIDs. |
+| `/var/cache/factory/build` | Docker named volume (`factory-build:factory-build`) | `0700` | Per-project persistent toolchain/dependency cache for `factory-build` only (`EACCES` to `vscode`, `factory-qa`, `factory-review`, `factory-wiki`). |
+| `/var/cache/factory/qa` | Docker named volume (`factory-qa:factory-qa`) | `0700` | Per-project persistent toolchain/dependency cache for `factory-qa` only (`EACCES` to `vscode`, `factory-build`, `factory-review`, `factory-wiki`). |
 | `/outbox` | `vscode:vscode` | `0700` | Verified Git bundles and archived run logs awaiting human pull. |
 | `/workspace/.worktrees/.logs/` | `vscode:vscode` | `0700` | Stage logs, attempt counters, locks, `trailers.txt`, and `trailers.txt.hmac`. |
 
@@ -45,6 +47,14 @@ Before launching an agent stage, `factory_stage_prepare_handoff` ([lib/common.sh
 Because non-interactive stages (`build`, `qa`, `review`, `wiki`) run headless (`agy -p`) inside an ephemeral `STAGE_HOME` with no TTY or interactive `settings.json`, `AGY_FLAGS` defaults to `--dangerously-skip-permissions`. Tool containment is enforced at the kernel/Git boundary (per-UID filesystem ACLs, `NoNewPrivs`, read-only `/repo` and `/opt/factory`, `githooks/pre-commit`, and post-stage integrity guards) rather than client-side prompts; interactive stages (`plan-wo.sh`, `--onboard`) do not pass `AGY_FLAGS`.
 
 Result: stages cannot read `/home/vscode` directly and **cannot persist rules, hooks, or prompt injections** across stages. Instead of exposing `.worktrees/.logs/`, `run-wo.sh` copies only the specific read-only logs needed by each stage into temporary `0750` directories readable by the active stage UID (`build.prev.log`, `verify.prev.log`, `qa.prev.log`, and `review.prev.log` on retries for `build`; `review.prev.log` on retries for `qa`; and `verify.log` and `qa.log` for `review`).
+
+### Per-Role Persistent Toolchain Caches
+
+To avoid re-downloading toolchains and dependencies (Gradle distributions/JDKs, Maven jars, npm, pip, Go modules, Cargo crates) on every ephemeral stage run while preserving strict cross-role isolation, [templates/devcontainer.json](../templates/devcontainer.json) mounts separate per-project Docker volumes at `/var/cache/factory/build` (`0700 factory-build:factory-build`) and `/var/cache/factory/qa` (`0700 factory-qa:factory-qa`).
+
+- **Zero cross-role sharing:** `factory-build` gets `EACCES` on `/var/cache/factory/qa` and vice versa; `factory-review` and `factory-wiki` receive neither cache env vars nor access.
+- **Pre-stage sanitization:** Before launching `agy`, `run-stage` deletes executable/hook/config paths inside the active role's cache (`gradle/init.d`, `gradle/init.gradle*`, `cargo/bin`, `cargo/config*`, `npm/_npx`) and never adds cache directories to `PATH`. Because `$STAGE_HOME` remains ephemeral, `mavenLocal()` (`$HOME/.m2`) is still wiped after every stage.
+- **Clean-room override & reset:** Pass `FACTORY_STAGE_CACHE=0` for a one-off uncached run, or run `clean-wo.sh --clear-caches` (which invokes `run-stage --clear-cache` as each stage UID with zero `root` escalation) to wipe both caches cleanly.
 
 ### Isolated Per-Work-Order Clones & Kernel Permissions
 

@@ -414,4 +414,19 @@ else
   fail "factory_sync_clone_index mishandled symlinked stage-index dir"
 fi
 
+# --- Test 11: --clear-caches flags, validation, and non-isolated fallback ---
+assert_contains "$(clean-wo.sh --help)" "--clear-caches" "clean-wo.sh --help documents --clear-caches"
+if clean-wo.sh --clear-caches --list >/dev/null 2>&1; then
+  fail "clean-wo.sh allowed combining --clear-caches and --list"
+else
+  pass "clean-wo.sh rejects --clear-caches --list"
+fi
+if clean-wo.sh --clear-caches wo-001-alpha >/dev/null 2>&1; then
+  fail "clean-wo.sh allowed combining --clear-caches with target slug"
+else
+  pass "clean-wo.sh rejects --clear-caches with target slug"
+fi
+CACHE_CLR_OUT="$(FACTORY_ISOLATE_UID=0 clean-wo.sh --yes --clear-caches)"
+assert_contains "$CACHE_CLR_OUT" "Cleared per-role toolchain caches" "clean-wo.sh --yes --clear-caches exits 0 cleanly in non-isolated mode"
+
 finish_tests "test-clean"

@@ -886,6 +886,7 @@ UPG_DRY_OUT="$("$UPGRADE_SCRIPT" "$UPG_DRIFT" 2>&1)" || UPG_DRY_RC=$?
 assert_eq "$UPG_DRY_RC" "2" "upgrade-project.sh dry-run exits 2 when upgrades are available"
 assert_contains "$UPG_DRY_OUT" "--pids-limit=512" "upgrade-project.sh reports outdated --pids-limit"
 assert_contains "$UPG_DRY_OUT" "shared agy auth volume" "upgrade-project.sh reports missing auth volumes"
+assert_contains "$UPG_DRY_OUT" "per-role toolchain cache volume" "upgrade-project.sh reports missing cache volumes"
 assert_contains "$UPG_DRY_OUT" "without --no-daemon" "upgrade-project.sh warns on gradlew without --no-daemon"
 assert_contains "$(cat "${UPG_DRIFT}/.devcontainer/devcontainer.json")" '"--pids-limit=512"' "dry-run leaves devcontainer.json unmodified"
 
@@ -897,6 +898,8 @@ DRIFT_DC="$(cat "${UPG_DRIFT}/.devcontainer/devcontainer.json")"
 assert_contains "$DRIFT_DC" '"--pids-limit=2048"' "upgrade-project.sh --apply bumps --pids-limit to 2048"
 assert_contains "$DRIFT_DC" "factory-agy-cli" "upgrade-project.sh --apply adds factory-agy-cli mount"
 assert_contains "$DRIFT_DC" "factory-agy-config" "upgrade-project.sh --apply adds factory-agy-config mount"
+assert_contains "$DRIFT_DC" "-cache-build" "upgrade-project.sh --apply adds -cache-build mount"
+assert_contains "$DRIFT_DC" "-cache-qa" "upgrade-project.sh --apply adds -cache-qa mount"
 assert_contains "$DRIFT_DC" "esbenp.prettier-vscode" "upgrade-project.sh --apply preserves user customizations"
 assert_contains "$DRIFT_DC" '"DEFAULT_BRANCH": "develop"' "upgrade-project.sh --apply preserves DEFAULT_BRANCH"
 if jq -e . "${UPG_DRIFT}/.devcontainer/devcontainer.json" >/dev/null 2>&1; then
@@ -954,6 +957,8 @@ git -C "$UPG_SBS" commit -q -m "chore: side-by-side brownfield"
 assert_eq "$(cat "${UPG_SBS}/.devcontainer/devcontainer.json")" '{"name": "Original Team Devcontainer"}' "side-by-side upgrade leaves original devcontainer.json untouched"
 assert_contains "$(cat "${UPG_SBS}/.devcontainer/factory/devcontainer.json")" "../../../factory-engine/.devcontainer" "side-by-side upgrade fixes relative Dockerfile/context paths"
 assert_contains "$(cat "${UPG_SBS}/.devcontainer/factory/devcontainer.json")" '"--pids-limit=2048"' "side-by-side upgrade bumps --pids-limit to 2048"
+assert_contains "$(cat "${UPG_SBS}/.devcontainer/factory/devcontainer.json")" "-cache-build" "side-by-side upgrade adds -cache-build mount"
+assert_contains "$(cat "${UPG_SBS}/.devcontainer/factory/devcontainer.json")" "-cache-qa" "side-by-side upgrade adds -cache-qa mount"
 if jq -e . "${UPG_SBS}/.devcontainer/factory/devcontainer.json" >/dev/null 2>&1; then
   pass "side-by-side upgraded devcontainer.json is valid JSON"
 else

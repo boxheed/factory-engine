@@ -18,7 +18,9 @@
     "source=${localWorkspaceFolder}/../factory-engine,target=/opt/factory,type=bind,readonly",
     "source=${localWorkspaceFolderBasename}-outbox,target=/outbox,type=volume",
     "source=factory-agy-cli,target=/home/vscode/.gemini/antigravity-cli,type=volume",
-    "source=factory-agy-config,target=/home/vscode/.config/antigravity,type=volume"
+    "source=factory-agy-config,target=/home/vscode/.config/antigravity,type=volume",
+    "source=${localWorkspaceFolderBasename}-cache-build,target=/var/cache/factory/build,type=volume",
+    "source=${localWorkspaceFolderBasename}-cache-qa,target=/var/cache/factory/qa,type=volume"
   ],
   "remoteUser": "vscode",
   "runArgs": [

@@ -59,12 +59,20 @@ RUN if [ "${INSTALL_RUST}" = "true" ]; then \
 # Pre-create container mount points with strict ownership:
 # - /workspace is owned by vscode (0755 so stage users can traverse to scoped WO clones)
 # - /outbox is orchestrator-private (0700 vscode:vscode)
+# - /var/cache/factory/{build,qa} are isolated per-UID persistent toolchain caches (0700)
 # - /opt/factory, /opt/external-skills, and /etc/factory are root-owned read-only
 # - System-wide Git hooks are locked to /opt/factory/githooks
 RUN mkdir -p /workspace /outbox /opt/factory /opt/external-skills /etc/factory \
+    /var/cache/factory/build /var/cache/factory/qa \
   && chown -R "${USERNAME}:${USERNAME}" /workspace /outbox \
   && chmod 0755 /workspace \
   && chmod 0700 /outbox \
+  && chown root:root /var/cache/factory \
+  && chmod 0755 /var/cache/factory \
+  && chown factory-build:factory-build /var/cache/factory/build \
+  && chmod 0700 /var/cache/factory/build \
+  && chown factory-qa:factory-qa /var/cache/factory/qa \
+  && chmod 0700 /var/cache/factory/qa \
   && git config --system core.hooksPath /opt/factory/githooks
 
 # Fetch pinned external obsidian-wiki skills read-only (no Git symlinks or vendoring in target repos)

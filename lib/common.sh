@@ -23,6 +23,8 @@ AGY_FLAGS="${AGY_FLAGS---dangerously-skip-permissions}"
 FACTORY_ISOLATE_UID="${FACTORY_ISOLATE_UID:-auto}"
 FACTORY_RUN_STAGE_BIN="${FACTORY_RUN_STAGE_BIN:-/usr/local/libexec/factory/run-stage}"
 FACTORY_AUTH_COPY_PATHS="${FACTORY_AUTH_COPY_PATHS:-.gemini/antigravity-cli:.gemini/oauth_creds.json:.gemini/google_accounts.json:.config/antigravity}"
+# Per-role persistent toolchain caches (/var/cache/factory/{build,qa}): 1 | 0
+FACTORY_STAGE_CACHE="${FACTORY_STAGE_CACHE:-1}"
 
 # Orchestrator-private HMAC key used to sign/verify trailers.txt
 FACTORY_HMAC_KEY_FILE="${FACTORY_HMAC_KEY_FILE:-${HOME:-/tmp}/.factory/hmac.key}"
@@ -297,6 +299,18 @@ factory_cleanup_stage_dir() {
   for r in "${roles[@]}"; do
     stage_user="$(factory_stage_user_for_role "$r")"
     sudo -n -u "$stage_user" "$FACTORY_RUN_STAGE_BIN" --cleanup --workdir "$abs_dir" >/dev/null 2>&1 || true
+  done
+}
+
+factory_clear_stage_caches() {
+  if ! factory_uid_isolation_enabled; then
+    echo "Note: Per-role stage caches require UID-isolated container mode (FACTORY_ISOLATE_UID active); nothing to clear."
+    return 0
+  fi
+  local r stage_user
+  for r in build qa; do
+    stage_user="$(factory_stage_user_for_role "$r")"
+    sudo -n -u "$stage_user" "$FACTORY_RUN_STAGE_BIN" --clear-cache --role "$r"
   done
 }
 
@@ -875,6 +889,11 @@ factory_run_role() {
   if [[ "$role" == "build" || "$role" == "qa" ]] && [[ -f "${abs_workdir}/.git/stage-index/index" ]]; then
     stage_cmd+=(--index-file "${abs_workdir}/.git/stage-index/index")
   fi
+  case "$FACTORY_STAGE_CACHE" in
+    0|false|no)
+      stage_cmd+=(--no-cache)
+      ;;
+  esac
 
   if [[ "${FACTORY_HEARTBEAT_INTERVAL:-}" =~ ^[1-9][0-9]*$ ]]; then
     _factory_heartbeat_loop "$role" "$stage_user" "$abs_workdir" "$hb_base_sha" "1" "$FACTORY_HEARTBEAT_INTERVAL" &

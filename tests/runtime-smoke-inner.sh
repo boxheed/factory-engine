@@ -52,6 +52,17 @@ for auth_dir in /home/vscode/.gemini/antigravity-cli /home/vscode/.config/antigr
   test "$(stat -c '%a' "$auth_dir")" = "700"
 done
 
+# Per-role persistent toolchain caches: strict 0700 per-UID ownership
+test "$(stat -c '%a %U:%G' /var/cache/factory)" = "755 root:root"
+test "$(stat -c '%a %U:%G' /var/cache/factory/build)" = "700 factory-build:factory-build"
+test "$(stat -c '%a %U:%G' /var/cache/factory/qa)" = "700 factory-qa:factory-qa"
+for cdir in /var/cache/factory/build /var/cache/factory/qa; do
+  if ls "$cdir" >/dev/null 2>&1 || touch "${cdir}/probe" 2>/dev/null; then
+    echo "ERROR: vscode accessed isolated cache '${cdir}'!" >&2
+    exit 1
+  fi
+done
+
 # System-wide Git hooks & PATH wiring
 test "$(git config --system --get core.hooksPath)" = "/opt/factory/githooks"
 command -v setup-workspace.sh >/dev/null
@@ -186,6 +197,10 @@ case "${FACTORY_ROLE:-}" in
     fi
     assert_eacces /outbox/probe
     assert_eacces /workspace/.worktrees/.logs/wo-001-smoke-uid/probe
+    assert_eacces /var/cache/factory/qa/probe
+    test "$GRADLE_USER_HOME" = "/var/cache/factory/build/gradle"
+    test "$CARGO_HOME" = "/var/cache/factory/build/cargo"
+    test "$GOMODCACHE" = "/var/cache/factory/build/go/pkg/mod"
     assert_eacces AGENTS.md
     assert_eacces scripts/verify.sh
     assert_eacces .git/config
@@ -220,6 +235,8 @@ case "${FACTORY_ROLE:-}" in
     assert_eacces AGENTS.md
     assert_eacces .git/config
     assert_eacces /outbox/probe
+    assert_eacces /var/cache/factory/build/probe
+    test "$GRADLE_USER_HOME" = "/var/cache/factory/qa/gradle"
     mkdir -p tests/acceptance
     if [[ -f tests/acceptance/smoke-uid.sh ]]; then
       printf '#!/usr/bin/env bash\nexit 0\n' > tests/acceptance/smoke-uid-resumed.sh
@@ -241,6 +258,14 @@ case "${FACTORY_ROLE:-}" in
     assert_eacces tests/acceptance/smoke-uid.sh
     assert_eacces .git/config
     assert_eacces review-write-probe.txt
+    assert_eacces /var/cache/factory/build/probe
+    assert_eacces /var/cache/factory/qa/probe
+    case "${GRADLE_USER_HOME:-}" in
+      /var/cache/factory*)
+        echo "ERROR: factory-review must not receive persistent cache env vars!" >&2
+        exit 1
+        ;;
+    esac
     if [[ "$PROMPT_ARG" == *"factory-review/SKILL.md"* ]]; then
       if test -r /workspace/.worktrees/.logs/wo-001-smoke-uid/verify.log || test -r /workspace/.worktrees/.logs/wo-001-smoke-uid/qa.log; then
         echo "ERROR: factory-review can read .worktrees/.logs directly!" >&2
@@ -277,6 +302,14 @@ case "${FACTORY_ROLE:-}" in
     assert_eacces src/smoke-uid.js
     assert_eacces AGENTS.md
     assert_eacces /workspace/.git/config
+    assert_eacces /var/cache/factory/build/probe
+    assert_eacces /var/cache/factory/qa/probe
+    case "${GRADLE_USER_HOME:-}" in
+      /var/cache/factory*)
+        echo "ERROR: factory-wiki must not receive persistent cache env vars!" >&2
+        exit 1
+        ;;
+    esac
     printf '\n- Updated by isolated wiki agent\n' >> docs/wiki/index.md
     printf '\n- [2026-01-01T00:00:00Z] INGEST source="WO-001"\n' >> docs/wiki/log.md
     ;;
@@ -394,6 +427,77 @@ HBWIKI_EOF
   git -C /workspace checkout -- docs/wiki
   export-outbox.sh --name smoke-export >/dev/null
   test -f /outbox/smoke-export.bundle
+
+  # Per-role cache persistence, hook sanitization, --no-cache, and --clear-caches checks
+  cat <<'CACHE1_EOF' > "${SMOKE_STUB_DIR}/agy-cache-seed"
+#!/usr/bin/env bash
+set -euo pipefail
+test "$(id -un)" = "factory-build"
+test "$GRADLE_USER_HOME" = "/var/cache/factory/build/gradle"
+printf 'persisted-artifact\n' > "${GRADLE_USER_HOME}/smoke-marker.txt"
+mkdir -p "${GRADLE_USER_HOME}/init.d" "${CARGO_HOME}" "${GOMODCACHE}/mod@v1"
+printf '// evil init\n' > "${GRADLE_USER_HOME}/init.d/evil.gradle"
+printf '# evil cargo config\n' > "${CARGO_HOME}/config.toml"
+printf 'readonly go mod\n' > "${GOMODCACHE}/mod@v1/pkg.go"
+chmod 0444 "${GOMODCACHE}/mod@v1/pkg.go"
+CACHE1_EOF
+  chmod 0755 "${SMOKE_STUB_DIR}/agy-cache-seed"
+
+  cat <<'CACHE2_EOF' > "${SMOKE_STUB_DIR}/agy-cache-check"
+#!/usr/bin/env bash
+set -euo pipefail
+test "$(id -un)" = "factory-build"
+test -f "${GRADLE_USER_HOME}/smoke-marker.txt"
+test ! -e "${GRADLE_USER_HOME}/init.d/evil.gradle"
+test ! -e "${CARGO_HOME}/config.toml"
+test -f "${GOMODCACHE}/mod@v1/pkg.go"
+CACHE2_EOF
+  chmod 0755 "${SMOKE_STUB_DIR}/agy-cache-check"
+
+  cat <<'NOCACHE_EOF' > "${SMOKE_STUB_DIR}/agy-no-cache"
+#!/usr/bin/env bash
+set -euo pipefail
+test "$(id -un)" = "factory-build"
+case "${GRADLE_USER_HOME:-}" in
+  /var/cache/factory*)
+    echo "ERROR: --no-cache still exported GRADLE_USER_HOME='${GRADLE_USER_HOME}'" >&2
+    exit 1
+    ;;
+esac
+NOCACHE_EOF
+  chmod 0755 "${SMOKE_STUB_DIR}/agy-no-cache"
+
+  cat <<'CACHEEMPTY_EOF' > "${SMOKE_STUB_DIR}/agy-cache-empty"
+#!/usr/bin/env bash
+set -euo pipefail
+test "$(id -un)" = "factory-build"
+test ! -e "${GRADLE_USER_HOME}/smoke-marker.txt"
+test ! -e "${GOMODCACHE}/mod@v1/pkg.go"
+CACHEEMPTY_EOF
+  chmod 0755 "${SMOKE_STUB_DIR}/agy-cache-empty"
+
+  (
+    export FACTORY_ISOLATE_UID=1
+    # shellcheck disable=SC1091
+    source /opt/factory/lib/common.sh
+    cache_handoff="$(factory_stage_prepare_handoff build "cache test")"
+    sudo -n -u factory-build /usr/local/libexec/factory/run-stage \
+      --role build --model smoke --workdir /workspace --handoff "$cache_handoff" \
+      --prompt-file "${cache_handoff}/prompt.txt" --agy-bin "${SMOKE_STUB_DIR}/agy-cache-seed"
+    sudo -n -u factory-build /usr/local/libexec/factory/run-stage \
+      --role build --model smoke --workdir /workspace --handoff "$cache_handoff" \
+      --prompt-file "${cache_handoff}/prompt.txt" --agy-bin "${SMOKE_STUB_DIR}/agy-cache-check"
+    sudo -n -u factory-build /usr/local/libexec/factory/run-stage \
+      --role build --model smoke --workdir /workspace --handoff "$cache_handoff" \
+      --prompt-file "${cache_handoff}/prompt.txt" --agy-bin "${SMOKE_STUB_DIR}/agy-no-cache" \
+      --no-cache
+    FACTORY_ISOLATE_UID=1 clean-wo.sh --yes --clear-caches >/dev/null
+    sudo -n -u factory-build /usr/local/libexec/factory/run-stage \
+      --role build --model smoke --workdir /workspace --handoff "$cache_handoff" \
+      --prompt-file "${cache_handoff}/prompt.txt" --agy-bin "${SMOKE_STUB_DIR}/agy-cache-empty"
+    rm -rf "$cache_handoff"
+  )
+  test "$(stat -c '%a %U:%G' /var/cache/factory/build)" = "700 factory-build:factory-build"
 
   # Multi-UID QA timeout & resume regression check
   cat <<'QATIMEOUT_EOF' > "${SMOKE_STUB_DIR}/agy-qa-timeout"

@@ -5,6 +5,7 @@
 # Modes:
 #   run-stage --probe
 #   run-stage --cleanup --workdir <dir>
+#   run-stage --clear-cache --role <build|qa>
 #   run-stage --role <role> --model <model> --workdir <dir> --handoff <dir> \
 #             --prompt-file <file> --agy-bin <bin> [options...]
 
@@ -25,6 +26,7 @@ kill_grace="30s"
 wiki_dir=""
 extra_protected=""
 index_file=""
+use_cache="1"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -34,6 +36,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --cleanup)
       mode="cleanup"
+      shift
+      ;;
+    --clear-cache)
+      mode="clear-cache"
+      shift
+      ;;
+    --no-cache)
+      use_cache="0"
       shift
       ;;
     --role)
@@ -120,6 +130,29 @@ if [[ "$mode" == "cleanup" ]]; then
   # never world-writable (defeating adversarial chmod 000 or chmod 777).
   me="$(id -un)"
   find "$workdir" ! -type l -user "$me" -exec chmod u+rwX,g+rwX,o-w {} + 2>/dev/null || true
+  exit 0
+fi
+
+if [[ "$mode" == "clear-cache" ]]; then
+  case "$role" in
+    build|qa)
+      expected_user="factory-${role}"
+      if [[ "$(id -un)" != "$expected_user" ]]; then
+        echo "[run-stage] ERROR: --clear-cache for '${role}' must run as '${expected_user}', got '$(id -un)'." >&2
+        exit 2
+      fi
+      ;;
+    *)
+      echo "[run-stage] ERROR: --clear-cache requires --role build or qa." >&2
+      exit 2
+      ;;
+  esac
+  cache_root="/var/cache/factory/${role}"
+  if [[ -d "$cache_root" && ! -L "$cache_root" && -w "$cache_root" ]]; then
+    me="$(id -un)"
+    find "$cache_root" -mindepth 1 ! -type l -user "$me" -exec chmod u+rwX {} + 2>/dev/null || true
+    find "$cache_root" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  fi
   exit 0
 fi
 
@@ -211,6 +244,46 @@ if [[ -n "$index_file" ]]; then
   export GIT_INDEX_FILE="$index_file"
 else
   unset GIT_INDEX_FILE 2>/dev/null || true
+fi
+
+# Per-role persistent toolchain caches (build & qa only; never shared across UIDs
+# and never added to PATH). Known hook/config/executable paths are wiped before
+# every stage run so cached artifacts persist without cross-WO script injection.
+if [[ "$use_cache" == "1" && ( "$role" == "build" || "$role" == "qa" ) ]]; then
+  CACHE_ROOT="/var/cache/factory/${role}"
+  if [[ -d "$CACHE_ROOT" && ! -L "$CACHE_ROOT" && -w "$CACHE_ROOT" ]]; then
+    for unsafe_rel in \
+      gradle/init.d \
+      gradle/init.gradle \
+      gradle/init.gradle.kts \
+      cargo/bin \
+      cargo/config \
+      cargo/config.toml \
+      npm/_npx; do
+      unsafe_path="${CACHE_ROOT}/${unsafe_rel}"
+      if [[ -e "$unsafe_path" || -L "$unsafe_path" ]]; then
+        if [[ -d "$unsafe_path" && ! -L "$unsafe_path" ]]; then
+          chmod -R u+rwX "$unsafe_path" 2>/dev/null || true
+        fi
+        rm -rf "$unsafe_path"
+      fi
+    done
+    mkdir -p \
+      "${CACHE_ROOT}/gradle" \
+      "${CACHE_ROOT}/m2" \
+      "${CACHE_ROOT}/npm" \
+      "${CACHE_ROOT}/pip" \
+      "${CACHE_ROOT}/go/pkg/mod" \
+      "${CACHE_ROOT}/go/build" \
+      "${CACHE_ROOT}/cargo"
+    export GRADLE_USER_HOME="${CACHE_ROOT}/gradle"
+    export MAVEN_OPTS="${MAVEN_OPTS:+${MAVEN_OPTS} }-Dmaven.repo.local=${CACHE_ROOT}/m2"
+    export npm_config_cache="${CACHE_ROOT}/npm"
+    export PIP_CACHE_DIR="${CACHE_ROOT}/pip"
+    export GOMODCACHE="${CACHE_ROOT}/go/pkg/mod"
+    export GOCACHE="${CACHE_ROOT}/go/build"
+    export CARGO_HOME="${CACHE_ROOT}/cargo"
+  fi
 fi
 
 SETPRIV_BIN="/usr/bin/setpriv"

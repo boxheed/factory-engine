@@ -146,7 +146,7 @@ Run from your project's root directory on the host (Git Bash on Windows, or macO
   - `sync-from-host.sh` — fast-forwards your current `/workspace` branch from new host commits.
   - `seed-wiki.sh [focus-path ...]` — seeds or enriches `$WIKI_DIR` from an existing brownfield codebase under `FACTORY_ROLE=wiki` (leaves edits unstaged for review).
   - `export-outbox.sh [--name <slug>] [--branch <name>]` — bundles non-Work-Order commits (onboarding, wiki seed, wiki lint) to `/outbox` for `pull-outbox.sh`.
-  - `clean-wo.sh --list` / `clean-wo.sh [--delete-branch] <wo-file-or-slug>` — inspects or safely removes stalled/abandoned Work Order clones, logs (normalizing stage-owned permissions), and optional unmerged `feat/<slug>` branches.
+  - `clean-wo.sh --list` / `clean-wo.sh [--delete-branch] <wo-file-or-slug>` / `clean-wo.sh --clear-caches` — inspects or safely removes stalled/abandoned Work Order clones, logs, optional unmerged `feat/<slug>` branches, or persistent per-role toolchain caches (pass `FACTORY_STAGE_CACHE=0` for a one-off uncached run).
   - `run-wo.sh --fresh <wo>` — clears any stale worktree and logs for a Work Order and restarts from Attempt 1.
   - `lint-wiki.sh` / `lint-wiki.sh --fix` — read-only wiki drift check or safe link/index cleanup.
   - `check-updates.sh` — checks upstream freshness for `agy`, `obsidian-wiki`, and the base image digest.

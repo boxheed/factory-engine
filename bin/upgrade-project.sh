@@ -284,6 +284,62 @@ else
     ok "${DC_REL}: shared agy auth volumes configured"
   fi
 
+  # 1c2. Per-role persistent toolchain cache volumes
+  MISSING_CACHE_MOUNTS=()
+  if ! grep -qF 'target=/var/cache/factory/build' "$DC_STAGE"; then
+    MISSING_CACHE_MOUNTS+=('source=${localWorkspaceFolderBasename}-cache-build,target=/var/cache/factory/build,type=volume')
+  fi
+  if ! grep -qF 'target=/var/cache/factory/qa' "$DC_STAGE"; then
+    MISSING_CACHE_MOUNTS+=('source=${localWorkspaceFolderBasename}-cache-qa,target=/var/cache/factory/qa,type=volume')
+  fi
+  if (( ${#MISSING_CACHE_MOUNTS[@]} > 0 )); then
+    outdated "${DC_REL}: missing per-role toolchain cache volume mount(s) (${#MISSING_CACHE_MOUNTS[@]})"
+    CACHE_ANCHOR=""
+    if grep -qF 'factory-agy-config' "$DC_STAGE"; then
+      CACHE_ANCHOR="factory-agy-config"
+    elif grep -qF 'factory-agy-cli' "$DC_STAGE"; then
+      CACHE_ANCHOR="factory-agy-cli"
+    elif grep -qF 'target=/outbox' "$DC_STAGE"; then
+      CACHE_ANCHOR="target=/outbox"
+    fi
+    if [[ -n "$CACHE_ANCHOR" ]]; then
+      tmp_dc="$(mktemp "${DC_STAGE}.c.XXXXXX")"
+      INSERT_LINES="$(printf '%s\n' "${MISSING_CACHE_MOUNTS[@]}")"
+      awk -v anchor="$CACHE_ANCHOR" -v insert_blob="$INSERT_LINES" '
+        index($0, anchor) > 0 && !inserted {
+          inserted = 1
+          orig = $0
+          sub(/[[:space:]]*$/, "", orig)
+          had_comma = (orig ~ /,$/) ? 1 : 0
+          if (!had_comma) {
+            orig = orig ","
+          }
+          print orig
+          n = split(insert_blob, arr, "\n")
+          count = 0
+          for (i = 1; i <= n; i++) {
+            if (arr[i] != "") count++
+          }
+          idx = 0
+          for (i = 1; i <= n; i++) {
+            if (arr[i] == "") continue
+            idx++
+            suffix = (had_comma || idx < count) ? "," : ""
+            print "    \"" arr[i] "\"" suffix
+          }
+          next
+        }
+        { print }
+      ' "$DC_STAGE" > "$tmp_dc"
+      mv "$tmp_dc" "$DC_STAGE"
+      DC_CHANGED=true
+    else
+      warn "${DC_REL}: no mount anchor found; add /var/cache/factory/{build,qa} mounts manually"
+    fi
+  else
+    ok "${DC_REL}: per-role toolchain cache volumes configured"
+  fi
+
   # 1d. Required capabilities & core wiring warnings
   for cap in '--cap-drop=ALL' '--cap-add=CHOWN' '--cap-add=SETUID' '--cap-add=SETGID' '--cap-add=AUDIT_WRITE'; do
     if ! grep -qF "\"${cap}\"" "$DC_STAGE"; then

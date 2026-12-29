@@ -9,12 +9,14 @@ usage() {
   cat <<'EOF'
 Usage:
   clean-wo.sh --list
+  clean-wo.sh [--yes|-y] --clear-caches
   clean-wo.sh [--yes|-y] [--delete-branch] <wo-file-or-slug>
   clean-wo.sh --help | -h
 
 Options:
   --list           List existing worktree slugs under .worktrees/ (excluding .logs)
                    and show whether logs or a feat/<slug> branch exist.
+  --clear-caches   Clear persistent per-role toolchain caches (/var/cache/factory/{build,qa}).
   -y, --yes        Skip confirmation prompt.
   --delete-branch  Also delete the local feat/<slug> branch (refused if checked out).
   -h, --help       Show this help message and exit.
@@ -22,6 +24,7 @@ EOF
 }
 
 LIST_MODE=false
+CLEAR_CACHES=false
 ASSUME_YES=false
 DELETE_BRANCH=false
 TARGET=""
@@ -30,6 +33,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --list)
       LIST_MODE=true
+      shift
+      ;;
+    --clear-caches)
+      CLEAR_CACHES=true
       shift
       ;;
     -y|--yes)
@@ -60,7 +67,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$LIST_MODE" == true ]]; then
-  if [[ -n "$TARGET" || "$ASSUME_YES" == true || "$DELETE_BRANCH" == true ]]; then
+  if [[ -n "$TARGET" || "$ASSUME_YES" == true || "$DELETE_BRANCH" == true || "$CLEAR_CACHES" == true ]]; then
     echo "Error: --list cannot be combined with a target or cleanup flags." >&2
     exit 1
   fi
@@ -108,6 +115,23 @@ if [[ "$LIST_MODE" == true ]]; then
     fi
     printf '%s  (worktree: %s, logs: %s, branch: %s)\n' "$slug" "$has_wt" "$has_logs" "$branch_label"
   done
+  exit 0
+fi
+
+if [[ "$CLEAR_CACHES" == true ]]; then
+  if [[ -n "$TARGET" || "$DELETE_BRANCH" == true ]]; then
+    echo "Error: --clear-caches cannot be combined with a target or --delete-branch." >&2
+    exit 1
+  fi
+  if [[ "$ASSUME_YES" != true ]]; then
+    read -r -p "Clear persistent per-role toolchain caches (/var/cache/factory/{build,qa})? [y/N] " CONFIRM
+    if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
+      echo "Aborted. Caches were not cleared."
+      exit 0
+    fi
+  fi
+  factory_clear_stage_caches
+  echo "=== Cleared per-role toolchain caches ==="
   exit 0
 fi
 

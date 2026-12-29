@@ -100,6 +100,7 @@ For the full threat model, UID/Git permission matrix, container capability harde
    ```bash
    sync-from-host.sh            # fast-forwards current branch (e.g. main or develop) from host
    clean-wo.sh --list           # list active/stalled Work Order clones, logs & branches
+   clean-wo.sh --clear-caches   # wipe per-role persistent toolchain caches (build & qa)
    seed-wiki.sh                 # seed docs/wiki/ from an existing brownfield codebase
    export-outbox.sh --name onboarding  # export non-WO commits to /outbox for pull-outbox.sh
    lint-wiki.sh                 # or lint-wiki.sh --fix
@@ -173,6 +174,7 @@ Manual checklist:
 | `PLAN_MODEL` / `BUILD_MODEL` / `QA_MODEL` / `REVIEW_MODEL` / `WIKI_MODEL` | See `lib/common.sh` | Override model IDs validated against `agy models`. |
 | `AGY_BIN` / `AGY_FLAGS` | `agy` / `--dangerously-skip-permissions` | Swap coding harness binary or override extra CLI flags passed to headless stages (`-p`); set `AGY_FLAGS=""` to disable, or include `--dangerously-skip-permissions` when adding custom flags. Interactive stages (`plan-wo.sh`, `--onboard`) ignore `AGY_FLAGS`. |
 | `FACTORY_ISOLATE_UID` | `auto` | Per-stage UID isolation (`auto`, `1`/`true`/`yes`, or `0`/`false`/`no`). `auto` activates whenever `run-stage` is runnable via one-way `sudo`. |
+| `FACTORY_STAGE_CACHE` | `1` | Per-role persistent toolchain caches at `/var/cache/factory/{build,qa}` (`1` enabled, `0` bypasses to ephemeral `$STAGE_HOME`). |
 | `FACTORY_AUTH_COPY_PATHS` | `.gemini/antigravity-cli:.gemini/oauth_creds.json:.gemini/google_accounts.json:.config/antigravity` | Colon-separated `$HOME`-relative auth files/dirs copied into each stage's ephemeral `HOME` (customization dirs and keys skipped). |
 | `FACTORY_STAGE_TIMEOUT` | `60m` | Wall-clock limit per non-interactive agent stage (build, QA, review, wiki). Uses GNU `timeout` syntax; `0` or empty disables. |
 | `FACTORY_STAGE_KILL_GRACE` | `30s` | Grace period after `SIGTERM` before a timed-out agent is `SIGKILL`ed. |
